@@ -42,7 +42,9 @@ export function measureRotationResources(team: TeamMemberBuild[], result: Timeli
 }
 
 export function configForRotation(config: FormulaConfig, settings?: RotationSettings): FormulaConfig {
-  if (settings?.mode !== 'cycle') return config
+  // A fixed window can specify an opening (including zero) without enabling carryover.
+  // Leave the caller's formula untouched when a legacy share omits that field.
+  if (settings?.mode !== 'cycle' && !(settings?.mode === 'single' && settings.startResources)) return config
   const resources = settings.startResources
   const detective = resources?.['1001'] ?? resources?.['1002']
   return { ...config, initialRotationResources: detective ? {
@@ -194,7 +196,7 @@ export function getRotationInsertableActions(
   team: TeamMemberBuild[], steps: RotationStep[], enemy: EnemyDef, config: FormulaConfig,
   endTick: number, settings: RotationSettings, slot: number, cursor: number,
 ) {
-  if (settings.mode !== 'cycle') return getAllowedForegroundActionsAtTick(team, steps, enemy, config, slot, cursor)
+  if (settings.mode !== 'cycle') return getAllowedForegroundActionsAtTick(team, steps, enemy, configForRotation(config, settings), slot, cursor)
   const prefix = replayRotation(team, steps, enemy, config, endTick, settings, cursor)
   return getAllowedForegroundActionsFromTimeline(team, prefix, enemy, configForRotation(config, settings), slot,
     calculationTickFromVisual(cursor, prefix.timeStopIntervals), cursor)
