@@ -3,13 +3,23 @@ import { createInterface } from 'node:readline'
 import { createHash } from 'node:crypto'
 import {
   ENEMY_MAP, checkReviewTeam, configForRotation, createDefaultFormulaConfig, reviewRotation,
-  searchRotationCandidates, searchTeamRotations, toVisualRotationSteps, type ReviewInput, type RotationStep,
+  searchRotationCandidates, searchTeamRotations, searchBattleWindow, toVisualRotationSteps, type ReviewInput, type RotationStep,
 } from '../packages/engine/src'
 
 type Task = {
   id: string
   scenario: Omit<ReviewInput, 'steps'>
-} & ({ op: 'replay'; steps: RotationStep[]; details?: boolean } | { op: 'search' })
+} & ({ op: 'replay'; steps: RotationStep[]; details?: boolean } | { op: 'search' } | {
+  op: 'window'
+  budget: number
+  seed?: number
+  driverSlot?: number
+  requireAll?: boolean
+  tolerance?: number
+  diagnostics?: boolean
+  warmStarts?: RotationStep[][]
+  locked?: RotationStep[]
+})
 
 function run(task: Task) {
   const config = createDefaultFormulaConfig()
@@ -22,12 +32,31 @@ function run(task: Task) {
       timeline.resonances, timeline.buffSpans, timeline.timeStopIntervals])).digest('hex')
     return { summary, trace, timeline: task.details ? timeline : undefined }
   }
+  if (task.op === 'window') {
+    const enemy = ENEMY_MAP.get(enemyId)
+    const ticks = rotationSettings.battleWindowTicks
+    if (!enemy || 'steps' in task || 'steps' in scenario || !ticks || rotationSettings.mode !== 'single' ||
+        rotationSettings.stopAtKill || !rotationSettings.executionClock || ticks !== totalSeconds * 10) {
+      throw new Error('必须指定固定窗、战斗计时与一致时长，历史候选请用 warmStarts')
+    }
+    checkReviewTeam(team, config)
+    const plans = searchBattleWindow({ team, enemy, config, battleTicks: ticks,
+      startResources: rotationSettings.startResources, budget: task.budget, seed: task.seed,
+      driverSlot: task.driverSlot, requireAll: task.requireAll, tolerance: task.tolerance,
+      warmStarts: task.warmStarts, locked: task.locked, diagnostics: task.diagnostics })
+    for (const plan of plans.top) {
+      const replay = reviewRotation({ ...scenario, steps: plan.steps }, config)
+      if (!replay.summary || replay.summary.totalDamage !== plan.score.totalDamage) throw new Error('最终候选复核失败')
+    }
+    return plans
+  }
   if (task.op !== 'search' || 'steps' in scenario || 'steps' in task) throw new Error('盲搜只接受配装和场景')
   const enemy = ENEMY_MAP.get(enemyId)
   if (!enemy || !(totalSeconds > 0 && totalSeconds <= 180)) throw new Error('搜索目标或时间不支持')
   checkReviewTeam(team, config)
   const formula = configForRotation(config, rotationSettings)
   const objective = rotationSettings.stopAtKill ? 'kill' : rotationSettings.mode
+  if (rotationSettings.battleWindowTicks != null) throw new Error('请使用固定窗口搜索')
   if (objective === 'cycle') throw new Error('未提供连续多轮盲搜')
   const plans = objective === 'single'
     ? searchTeamRotations(team, enemy, formula, totalSeconds, true, 'standard',
