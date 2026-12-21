@@ -27,6 +27,7 @@ import { structuredToySharing } from '../storage/shareLocation'
 import { toyRotationTitle } from '../storage/shareCode'
 import StrategyModal from './StrategyModal.vue'
 import BuildExportModal from './BuildExportModal.vue'
+import { publicTeamsEnabled } from '../composables/workspaceNavigation'
 import RotationObjectiveSelect from './RotationObjectiveSelect.vue'
 import RotationSkillDialog from './RotationSkillDialog.vue'
 import WorkspacePlanBar from './WorkspacePlanBar.vue'
@@ -34,6 +35,13 @@ import ResonanceInspector from './ResonanceInspector.vue'
 import { actionPanelRows, actionTime } from './actionPanel'
 import { RESONANCE_DAMAGE_LABELS, SKILL_COLORS } from './rotationPresentation'
 
+const HandoffGuide = publicTeamsEnabled ? defineAsyncComponent(() => import('./HandoffGuide.vue')) : null
+const WindowSearchDialog = publicTeamsEnabled ? defineAsyncComponent(() => import('./WindowSearchDialog.vue')) : null
+const showWindowSearch = ref(false)
+function jumpToHandoff(id: string, tick: number) {
+  selectWarningAction(id, tick)
+  nextTick(() => tracksScrollRef.value?.scrollIntoView({ block: 'center' }))
+}
 const RotationStatisticsDialog = defineAsyncComponent(() => import('./RotationStatisticsDialog.vue'))
 const ActionCalculationDialog = defineAsyncComponent(() => import('./ActionCalculationDialog.vue'))
 
@@ -1193,7 +1201,15 @@ function exportCsv() {
             <span>DPS <strong class="hud-dps">{{ store.timelineResult.value.dps.toLocaleString() }}</strong></span>
           </div>
           <div class="rotation-mode-bar">
-            <RotationObjectiveSelect v-model="store.rotationObjective.value" :can-kill="store.canKillEnemy.value" />
+            <RotationObjectiveSelect v-if="!store.windowTicks.value" v-model="store.rotationObjective.value" :can-kill="store.canKillEnemy.value" />
+            <span v-else>单轮 · 固定 {{ store.windowTicks.value / 10 }} 秒</span>
+            <select v-if="WindowSearchDialog || store.windowTicks.value" class="field-select window-select"
+              aria-label="战斗时长目标" :value="store.windowTicks.value ?? 0" @change="store.changeWindow(Number(($event.target as HTMLSelectElement).value) || undefined)">
+              <option :value="0">{{ store.windowTicks.value ? '恢复循环目标' : '切换到固定时长' }}</option>
+              <option v-for="tick in [...new Set([150, 275, 300, 600, 900, 1200, store.windowTicks.value || 600])].sort((a,b) => a-b)" :key="tick" :value="tick">
+                固定 {{ tick / 10 }} 秒
+              </option>
+            </select>
             <div v-if="selfCheckLabel" class="cycle-check" @mouseenter="selfCheckOpen = true" @mouseleave="selfCheckOpen = false">
               <button
                 type="button"
@@ -1304,7 +1320,8 @@ function exportCsv() {
           <div class="boss-hud-actions">
             <RotationSkillDialog />
             <button type="button" class="btn btn-sm" @click="statisticsOpen = true">排轴统计</button>
-            <button type="button" class="btn btn-sm btn-primary" @click="store.openStrategySettings">
+            <button v-if="WindowSearchDialog && store.windowTicks.value" type="button" class="btn btn-sm btn-primary" @click="showWindowSearch = true">固定窗搜轴</button>
+            <button v-else-if="!store.windowTicks.value" type="button" class="btn btn-sm btn-primary" @click="store.openStrategySettings">
               ⚡ 智能排轴
             </button>
             <button type="button" class="btn btn-sm" @click="exportModalOpen = true">
@@ -1315,6 +1332,9 @@ function exportCsv() {
         </div>
       </div>
     </section>
+
+    <HandoffGuide v-if="HandoffGuide && store.steps.value.length" @jump="jumpToHandoff" />
+    <WindowSearchDialog v-if="WindowSearchDialog && store.windowTicks.value && showWindowSearch" @close="showWindowSearch = false" />
 
     <!-- MAIN 2-COLUMN WORKSPACE: Wide Timeline (Unified Frozen Character Column + Tracks + Reactor Bar) + Right Action Inspector -->
     <div class="timeline-workspace-2col">
@@ -1903,6 +1923,7 @@ function exportCsv() {
 </template>
 
 <style scoped>
+.window-select { max-width: 156px; padding: 4px 6px; font-size: 12px; }
 .timeline-shell {
   display: flex;
   flex-direction: column;

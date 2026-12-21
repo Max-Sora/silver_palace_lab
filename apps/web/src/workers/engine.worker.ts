@@ -5,10 +5,17 @@ import {
   optimizeTeamCatalysts,
   optimizeTimeline,
   rankLoadoutForSlot,
+  rankWindowGear,
+  searchBattleWindow,
+  optimizeWindowGear,
 } from '@sp-lab/engine'
 import type {
   CatalystOptimizationRequest,
   FormulaConfig,
+  JointRequest,
+  CharacterLoadoutRankingResult,
+  WindowGearInput,
+  WindowRequest,
   OptimizerRequest,
   OwnedMotiveItem,
   OwnedRevelationItem,
@@ -20,6 +27,9 @@ import type {
 } from '@sp-lab/engine'
 
 export type WorkerRequest =
+  | { id: number; type: 'window_loadout'; payload: WindowGearInput }
+  | { id: number; type: 'window_gear'; payload: { request: JointRequest; rank?: CharacterLoadoutRankingResult } }
+  | { id: number; type: 'window_search'; payload: WindowRequest }
   | {
       id: number
       type: 'evaluate_strategies'
@@ -56,6 +66,13 @@ export type WorkerRequest =
 self.onmessage = (event: MessageEvent<WorkerRequest>) => {
   const req = event.data
   try {
+    if (req.type === 'window_loadout' || req.type === 'window_gear' || req.type === 'window_search') {
+      const result = req.type === 'window_loadout' ? rankWindowGear(req.payload)
+        : req.type === 'window_search' ? searchBattleWindow(req.payload)
+        : optimizeWindowGear(req.payload.request, req.payload.rank)
+      self.postMessage({ id: req.id, ok: true, result })
+      return
+    }
     if (req.type === 'evaluate_strategies') {
       const result = optimizeTimeline(req.payload)
       self.postMessage({ id: req.id, ok: true, result })

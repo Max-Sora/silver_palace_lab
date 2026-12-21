@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, type Component } from 'vue'
 import meta from '../../../packages/engine/src/data/meta.json'
 import { createPagePrefetcher } from './composables/pagePrefetch'
-import { activePage, openSharedPage, pageLoadingProgress, setTheme, settingsOpen, theme, type NavPage } from './composables/workspaceNavigation'
+import { activePage, openSharedPage, publicTeamsEnabled, pageLoadingProgress, setTheme, settingsOpen, theme, type NavPage } from './composables/workspaceNavigation'
 import PageLoadStatus from './components/PageLoadStatus.vue'
 import { loadWithProgress, shellProgress } from './loadingProgress'
 import { canPublish, publishDialog, refreshPublications } from './composables/plazaPublishing'
@@ -13,6 +13,7 @@ const notesOpen = ref(false)
 type PageModule = { default: Component }
 
 const pageLoaders = {
+  teams: publicTeamsEnabled ? () => import('./components/PublicTeamsView.vue') : () => import('./components/PlazaView.vue'),
   plaza: () => import('./components/PlazaView.vue'),
   optimizer: () => import('./components/OptimizerPage.vue'),
   build: () => import('./components/BuildWorkspaceView.vue'),
@@ -73,6 +74,7 @@ function loadPage(page: NavPage) {
 
 const pages = {
   plaza: loadPage('plaza'),
+  teams: loadPage('teams'),
   optimizer: loadPage('optimizer'),
   build: loadPage('build'),
   timeline: loadPage('timeline'),
@@ -84,11 +86,13 @@ const PublishPlazaModal = canPublish
   ? defineAsyncComponent(() => import('./components/PublishPlazaModal.vue'))
   : null
 onMounted(() => { void refreshPublications() })
+const TrialBar = publicTeamsEnabled ? defineAsyncComponent(() => import('./components/TrialBar.vue')) : null
 const SettingsModal = defineAsyncComponent(() => import('./components/SettingsModal.vue'))
 const MechanicsNotesDialog = defineAsyncComponent(() => import('./components/MechanicsNotesDialog.vue'))
 
 const navItems: Array<{ id: NavPage; label: string }> = [
   { id: 'plaza', label: '轴广场' },
+  ...(publicTeamsEnabled ? [{ id: 'teams' as const, label: '公共配队' }] : []),
   { id: 'optimizer', label: '仓库与寻优' },
   { id: 'build', label: '配装工作台' },
   { id: 'timeline', label: '排轴时间轴' },
@@ -140,6 +144,7 @@ onUnmounted(() => {
     </header>
 
     <main class="main-container">
+      <TrialBar v-if="TrialBar && (activePage === 'build' || activePage === 'timeline')" />
       <component :is="currentPage" />
     </main>
 

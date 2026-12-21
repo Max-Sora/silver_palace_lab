@@ -1,3 +1,4 @@
+import { reviewVersion } from '../../scripts/review-version.mjs'
 import { defineConfig, normalizePath, type Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { resolve } from 'node:path'
@@ -45,6 +46,7 @@ function manualChunks(id: string) {
 export default defineConfig({
   base: './',
   define: {
+    __REVIEW_RULES__: JSON.stringify(process.env.VITE_PUBLIC_TEAMS === '1' ? reviewVersion() : ''),
     __SITE_BUILD_DATE__: JSON.stringify(new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date())),
   },
   plugins: [vue(), engineWorkerEntry(), process.env.VITE_ONLINE_PLAZA === 'toy-structured' && {

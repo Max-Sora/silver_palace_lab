@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watchEffect } from 'vue'
-import type { PlazaRotationItem } from '../storage/plazaAdapter'
+import type { Snapshot } from '../storage/shareCode'
 import { createShortShareLink, createToyShortShareLink, encodeShareCode, encodeToyShareCode } from '../storage/shareCode'
 import { shortSharesEnabled, structuredToySharing, toyShareLink, toyShortSharesEnabled } from '../storage/shareLocation'
 
-const props = defineProps<{ item: PlazaRotationItem; author: string; disabled: boolean }>()
+const props = defineProps<{ item: Snapshot; author: string; disabled: boolean }>()
 const code = ref('')
 const link = ref('')
 const creating = ref(false)

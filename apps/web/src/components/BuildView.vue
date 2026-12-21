@@ -39,6 +39,7 @@ import {
 import type { CatalystDef, GearSlot, RevelationResearch } from '@sp-lab/engine'
 import { useLabStore } from '../composables/useLabStore'
 import AssetPicker, { type AssetPickerOption } from './AssetPicker.vue'
+import { publicTeamsEnabled } from '../composables/workspaceNavigation'
 import LoadoutRankPanel from './LoadoutRankPanel.vue'
 import BuildExportModal from './BuildExportModal.vue'
 import ComparisonValue from './ComparisonValue.vue'
@@ -47,7 +48,13 @@ import PanelStatDialog, { type PanelMetric } from './PanelStatDialog.vue'
 import RevelationResearchEditor from './RevelationResearchEditor.vue'
 
 const store = useLabStore()
-const activeSlot = ref(0)
+const activeSlot = ref(Math.max(0, store.team.value.findIndex(m => m.characterId === store.trial.value?.driver)))
+const focusGear = ref<'motive' | 'suit' | 'book'>('motive')
+function inspectGear(kind: typeof focusGear.value) {
+  focusGear.value = kind
+  showLoadoutRank.value = true
+  nextTick(() => document.querySelector('.window-gear')?.scrollIntoView({ block: 'start' }))
+}
 const characterPicker = ref<InstanceType<typeof AssetPicker> | null>(null)
 const centerPanelMode = ref<'member' | 'reactor'>('member')
 const reactorTargetSlot = ref(0)
@@ -721,7 +728,7 @@ function clearAllTeamCatalysts() {
           <button
             type="button"
             class="btn btn-sm"
-            :disabled="store.teamUndoStack.value.length === 0"
+            :disabled="!store.jointUndo.value && store.teamUndoStack.value.length === 0"
             title="撤销配装改动 (Ctrl+Z)"
             @click="store.undoTeam()"
           >
@@ -730,7 +737,7 @@ function clearAllTeamCatalysts() {
           <button
             type="button"
             class="btn btn-sm"
-            :disabled="store.teamRedoStack.value.length === 0"
+            :disabled="!store.jointRedo.value && store.teamRedoStack.value.length === 0"
             title="重做配装改动 (Ctrl+Y)"
             @click="store.redoTeam()"
           >
@@ -896,7 +903,7 @@ function clearAllTeamCatalysts() {
           <button
             type="button"
             class="btn btn-sm"
-            :disabled="store.teamUndoStack.value.length === 0"
+            :disabled="!store.jointUndo.value && store.teamUndoStack.value.length === 0"
             title="撤销配装改动 (Ctrl+Z)"
             @click="store.undoTeam()"
           >
@@ -905,7 +912,7 @@ function clearAllTeamCatalysts() {
           <button
             type="button"
             class="btn btn-sm"
-            :disabled="store.teamRedoStack.value.length === 0"
+            :disabled="!store.jointRedo.value && store.teamRedoStack.value.length === 0"
             title="重做配装改动 (Ctrl+Y)"
             @click="store.redoTeam()"
           >
@@ -926,12 +933,12 @@ function clearAllTeamCatalysts() {
             :disabled="!currentChar"
             @click="showLoadoutRank = !showLoadoutRank"
           >
-            {{ showLoadoutRank ? '返回配装编辑' : '🏆 单角色择优与排行' }}
+            {{ showLoadoutRank ? '返回配装编辑' : store.windowTicks.value && publicTeamsEnabled ? '配装对比与优化' : '🏆 单角色择优与排行' }}
           </button>
         </div>
       </div>
 
-      <LoadoutRankPanel v-if="showLoadoutRank && currentChar" :slot-index="activeSlot" />
+      <LoadoutRankPanel v-if="showLoadoutRank && currentChar" :slot-index="activeSlot" :focus-gear="focusGear" />
 
       <div v-else class="editor-sections">
         <!-- Row 1: Character (Visual Picker), Level, 本性 (0–6 阶) -->
@@ -1004,6 +1011,8 @@ function clearAllTeamCatalysts() {
               <AssetPicker
                 :model-value="currentMember.motiveId"
                 :options="motivePickerOptions"
+                :inspect-label="publicTeamsEnabled && store.windowTicks.value ? '查看动机效果与替代' : undefined"
+                @inspect="inspectGear('motive')"
                 placeholder="选择同身份动机"
                 @update:model-value="changeMotive"
               />
@@ -1030,6 +1039,8 @@ function clearAllTeamCatalysts() {
                 <AssetPicker
                   :model-value="currentSuitId"
                   :options="suitPickerOptions"
+                :inspect-label="publicTeamsEnabled && store.windowTicks.value ? '查看行装效果与替代' : undefined"
+                @inspect="inspectGear('suit')"
                   placeholder="选择整套行装"
                   multiline-sublabel
                   hide-selected-sublabel
@@ -1102,6 +1113,8 @@ function clearAllTeamCatalysts() {
                 <AssetPicker
                   :model-value="currentRev?.familyId ?? null"
                   :options="revelationPickerOptions"
+                :inspect-label="publicTeamsEnabled && store.windowTicks.value ? '查看启示效果与替代' : undefined"
+                @inspect="inspectGear('book')"
                   placeholder="选择 5 号位启示"
                   @update:model-value="selectRevelation"
                 />

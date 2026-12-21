@@ -37,8 +37,8 @@ async function savePlan() {
       <input v-model="store.planNote.value" type="text" class="field-input" maxlength="280" aria-label="方案备注" placeholder="备注" />
     </template>
     <div class="save-actions">
-      <button type="button" class="btn btn-sm btn-primary" :disabled="saving" @click="savePlan()">保存到本地</button>
-      <button v-if="canPublish" type="button" class="btn btn-sm" :disabled="saving || !store.steps.value.length"
+      <button type="button" class="btn btn-sm btn-primary" :disabled="saving" @click="savePlan()">{{ store.trial.value ? '试用方案另存' : '保存到本地' }}</button>
+      <button v-if="canPublish && !store.trial.value" type="button" class="btn btn-sm" :disabled="saving || !store.steps.value.length"
         @click="publishDialog = { mode: 'publish', workspace: true, plan: store.snapshotWorkspace(store.planTitle.value, store.planNote.value) }">
         {{ linkedPublication(store.activePlanId.value) ? '更新到广场' : '上传到广场' }}
       </button>

@@ -1,15 +1,19 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { GEAR_SLOTS, equipGear, formatGearAttribute, getEquippedGear, getRevelationResearchEffects } from '@sp-lab/engine'
 import type { CharacterLoadoutRankingResult, RevelationRankItem, RevelationResearchRankItem, SuitRankItem, TeamMemberBuild } from '@sp-lab/engine'
 import { useLabStore } from '../composables/useLabStore'
+import { publicTeamsEnabled } from '../composables/workspaceNavigation'
 import LoadoutRankComparison from './LoadoutRankComparison.vue'
 
 const props = defineProps<{
   slotIndex: number
+  focusGear?: 'motive' | 'suit' | 'book'
 }>()
 
 const store = useLabStore()
+const WindowGearPanel = publicTeamsEnabled ? defineAsyncComponent(() => import('./WindowGearPanel.vue')) : null
+const windowEnabled = computed(() => !!(WindowGearPanel && store.windowTicks.value))
 const rankTab = ref<'motives' | 'suits' | 'revelations' | 'researchNotes'>('motives')
 const loading = ref(false)
 const result = ref<CharacterLoadoutRankingResult | null>(null)
@@ -104,16 +108,21 @@ function applyBestAll() {
 }
 
 watch(
-  () => [props.slotIndex, store.team.value[props.slotIndex]?.characterId, store.enemyId.value],
+  () => [props.slotIndex, store.team.value[props.slotIndex]?.characterId, store.enemyId.value, windowEnabled.value],
   () => {
-    refreshRanking()
+    if (!windowEnabled.value) refreshRanking()
   },
   { immediate: true },
 )
 </script>
 
 <template>
-  <div class="rank-panel">
+  <WindowGearPanel v-if="windowEnabled && WindowGearPanel" :slot="slotIndex" :focus-gear="focusGear" />
+  <div v-else class="rank-panel">
+    <div v-if="publicTeamsEnabled && store.steps.value.length" class="joint-offer">
+      <span>当前为原生目标。可保留原操作，在固定 60 秒中试算。</span>
+      <button type="button" class="btn btn-sm" @click="store.changeWindow(600)">配装与手法一起优化</button>
+    </div>
     <div class="rank-top-bar">
       <div class="rank-tabs">
         <button
@@ -368,6 +377,7 @@ watch(
 </template>
 
 <style scoped>
+.joint-offer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: var(--text-secondary); }
 .rank-panel {
   display: flex;
   flex-direction: column;

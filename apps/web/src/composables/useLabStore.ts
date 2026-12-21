@@ -14,6 +14,10 @@ import {
   clearUnsupportedRevelation,
   computeTeamStats,
   createDefaultTeam,
+  createDefaultFormulaConfig,
+  reviewRotation,
+  measureInputs,
+  fixedWindow,
   getDefaultEnemy,
   getComboActionDurationTicks,
   getFiniteEnemyHp,
@@ -39,6 +43,7 @@ import type {
   OptimizerProgress,
   OptimizerResult,
   OptimizerStandings,
+  ReviewInput,
   RotationStep,
   RotationImprovementCandidate,
   RotationStatistics,
@@ -54,7 +59,7 @@ import { storage, type SavedRotationPlan } from '../storage/storageAdapter'
 import { callWorker } from '../workers/engineClient'
 import type { PlazaRotationItem } from '../storage/plazaAdapter'
 import { usePlayerBoxStore } from './usePlayerBoxStore'
-import { activePage, setTheme, settingsOpen, theme, workspaceStorageKey, type NavPage } from './workspaceNavigation'
+import { activePage, publicTeamsEnabled, setTheme, settingsOpen, theme, workspaceStorageKey, type NavPage } from './workspaceNavigation'
 
 const {
   activeBox, activeBoxId, boxes, detectiveGender, hiddenDetectiveId, formulaConfig, optimizerOptions, optimizerRunning,
@@ -134,6 +139,12 @@ const canKillEnemy = computed(() => getFiniteEnemyHp(ENEMY_MAP.get(enemyId.value
 function setRotationObjective(objective: RotationObjective) {
   rotationSettings.value = rotationSettingsForObjective(objective === 'kill' && canKillEnemy.value ? 'kill' : 'repeatable')
 }
+function useLoadedSettings(settings?: RotationSettings) {
+  if (settings && ['cycle', 'single', 'repeatable'].includes(settings.mode) && (!settings.stopAtKill || canKillEnemy.value)) {
+    rotationSettings.value = JSON.parse(JSON.stringify(settings))
+  } else setRotationObjective('repeatable')
+}
+
 const rotationObjective = computed<RotationObjective>({
   get: () => canKillEnemy.value && rotationSettings.value.stopAtKill ? 'kill' : 'repeatable',
   set: setRotationObjective,
@@ -146,6 +157,7 @@ interface RotationUndoSnapshot {
   endTick: number
   settings: RotationSettings
   team?: TeamMemberBuild[]
+  joint?: { expectedTeam: string; cursor: number; selected: string | null }
 }
 const undoStack = ref<RotationUndoSnapshot[]>([])
 const redoStack = ref<RotationUndoSnapshot[]>([])
@@ -153,6 +165,15 @@ const cursorTick = ref<number>(0)
 const selectedStepId = ref<string | null>(null)
 let workspaceRankingInventory: OptimizerCandidate['rankingInventory']
 let workspaceReady = false
+const trial = shallowRef<{ title: string; driver: string; source: string } | null>(null)
+let restoreDraft: (() => void) | undefined
+const windowTicks = computed(() => rotationSettings.value.battleWindowTicks)
+const fixedInput = computed<ReviewInput | null>(() => windowTicks.value ? {
+  team: team.value, steps: steps.value, enemyId: enemyId.value, rotationSettings: rotationSettings.value,
+  totalSeconds: windowTicks.value / 10,
+} : null)
+const jointUndo = computed(() => undoStack.value.at(-1)?.joint?.expectedTeam === JSON.stringify(team.value))
+const jointRedo = computed(() => redoStack.value.at(-1)?.joint?.expectedTeam === JSON.stringify(team.value))
 
 function availableSteps(steps: RotationStep[]): RotationStep[] {
   return steps.filter(({ actionId }) => ACTION_MAP.has(actionId))
@@ -165,7 +186,7 @@ function prepareLoadedSteps(imported: RotationStep[]) {
 }
 
 function persistWorkspace() {
-  if (!workspaceReady) return
+  if (!workspaceReady || trial.value) return
   try {
     localStorage.setItem(workspaceStorageKey, JSON.stringify({
       planId: activePlanId.value, title: planTitle.value, note: planNote.value, enemyId: enemyId.value,
@@ -197,9 +218,9 @@ function restoreWorkspace() {
     enemyId.value = saved.enemyId
     team.value = saved.team.map(clearUnsupportedRevelation)
     lastCommittedTeamJson = JSON.stringify(team.value)
-    const aligned = prepareLoadedSteps(saved.steps)
+    const aligned = saved.rotationSettings?.battleWindowTicks ? { steps: saved.steps, delay: 0 } : prepareLoadedSteps(saved.steps)
     steps.value = aligned.steps
-    setRotationObjective(saved.rotationSettings?.stopAtKill ? 'kill' : 'repeatable')
+    useLoadedSettings(saved.rotationSettings)
     rotationEndTick.value = Number.isFinite(saved.endTick) && saved.endTick > 0 ? saved.endTick + aligned.delay : 0
     selectedStepId.value = steps.value.find(({ id }) => id === saved.selected)?.id ?? steps.value[0]?.id ?? null
     const cursorWasAtSelection = saved.steps.find((step: RotationStep) => step.id === saved.selected)?.startTick === saved.cursor
@@ -231,7 +252,7 @@ const ignoreStunWindowForEfficiency = ref(true)
 const strategyResults = ref<ReturnType<typeof import('../../../../packages/engine/src/optimizer').optimizeTimeline> | null>(null)
 const strategyRunning = ref<boolean>(false)
 let strategyVersion = 0
-watch([team, steps, rotationEndTick, formulaConfig, enemyId, rotationObjective], () => {
+watch([team, steps, rotationEndTick, formulaConfig, enemyId, rotationObjective, rotationSettings], () => {
   strategyResults.value = null
   strategyVersion += 1
 }, { deep: true, flush: 'sync' })
@@ -249,6 +270,20 @@ watch([enemyId, rotationObjective, formulaConfig, activeBox, optimizerOptions], 
   optimizerError.value = ''
   simulationVersion += 1
 }, { deep: true, flush: 'sync' })
+
+function endTrial(destination?: NavPage) {
+  if (!trial.value || !restoreDraft) return
+  workspaceVersion++
+  restoreDraft()
+  restoreDraft = undefined
+  trial.value = null
+  if (destination) activePage.value = destination
+}
+
+// Never persist an ephemeral trial over the player's draft, even when navigating via the main tabs.
+watch(activePage, page => {
+  if (trial.value && page !== 'build' && page !== 'timeline') endTrial()
+}, { flush: 'sync' })
 
 const initialized = ref(false)
 
@@ -339,6 +374,82 @@ export function useLabStore() {
     )
   }
 
+  function openTrial(input: ReviewInput, info: NonNullable<typeof trial.value>, destination: 'build' | 'timeline') {
+    if (!publicTeamsEnabled) throw new Error('试点未启用')
+    const config = createDefaultFormulaConfig()
+    const checked = reviewRotation(input, config)
+    if (!checked.summary || !input.rotationSettings.battleWindowTicks) throw new Error(checked.issue?.message ?? '排轴校验失败')
+    endTrial()
+    commitPendingTeamEdit()
+    persistWorkspace()
+    const draft = {
+      title: planTitle.value, note: planNote.value, plan: activePlanId.value, enemy: enemyId.value,
+      team: team.value, steps: steps.value, settings: rotationSettings.value, end: rotationEndTick.value,
+      cursor: cursorTick.value, selected: selectedStepId.value, clipboard: clipboardSteps.value, config: formulaConfig.value,
+      undo: undoStack.value, redo: redoStack.value, builds: teamUndoStack.value, loadouts: teamRedoStack.value,
+      inventory: workspaceRankingInventory, strategy: strategyResults.value,
+      optimization: optimizerResult.value, standings: optimizerStandings.value, error: optimizerError.value,
+      box: JSON.stringify(activeBox.value), options: JSON.stringify(optimizerOptions),
+    }
+    restoreDraft = () => {
+      planTitle.value = draft.title
+      planNote.value = draft.note
+      activePlanId.value = draft.plan
+      enemyId.value = draft.enemy
+      settleTeam(draft.team)
+      steps.value = draft.steps
+      rotationSettings.value = draft.settings
+      rotationEndTick.value = draft.end
+      cursorTick.value = draft.cursor
+      selectedStepId.value = draft.selected
+      clipboardSteps.value = draft.clipboard
+      formulaConfig.value = draft.config
+      undoStack.value = draft.undo
+      redoStack.value = draft.redo
+      teamUndoStack.value = draft.builds
+      teamRedoStack.value = draft.loadouts
+      workspaceRankingInventory = draft.inventory
+      strategyResults.value = draft.strategy
+      if (JSON.stringify(activeBox.value) === draft.box && JSON.stringify(optimizerOptions) === draft.options) {
+        optimizerResult.value = draft.optimization
+        optimizerStandings.value = draft.standings
+        optimizerError.value = draft.error
+      }
+    }
+    const copy = JSON.parse(JSON.stringify(input)) as ReviewInput
+    // A share code preserves the formation. The first slot need not be the driver.
+    const { field } = measureInputs(checked.timeline)
+    const driver = copy.team[field.indexOf(Math.max(...field))]?.characterId
+    trial.value = { ...info, driver: info.driver || driver || '' }
+    workspaceVersion++
+    activePlanId.value = null
+    workspaceRankingInventory = undefined
+    planTitle.value = info.title
+    planNote.value = ''
+    enemyId.value = copy.enemyId
+    formulaConfig.value = config
+    settleTeam(copy.team)
+    steps.value = copy.steps
+    rotationSettings.value = copy.rotationSettings
+    rotationEndTick.value = checked.end
+    cursorTick.value = 0
+    selectedStepId.value = steps.value[0]?.id ?? null
+    undoStack.value = []
+    redoStack.value = []
+    teamUndoStack.value = []
+    teamRedoStack.value = []
+    clipboardSteps.value = []
+    activePage.value = destination
+  }
+
+  function changeWindow(ticks: number | undefined) {
+    const settings = ticks === undefined ? rotationSettingsForObjective('repeatable') :
+      fixedWindow(ticks, rotationSettings.value.startResources)
+    pushUndo()
+    rotationSettings.value = settings
+    rotationEndTick.value = ticks ? visualEndTickForBattleDuration(steps.value, formulaConfig.value, ticks, true) : 0
+  }
+
   function snapshotRotation(includeTeam = false): RotationUndoSnapshot {
     return {
       steps: JSON.parse(JSON.stringify(steps.value)) as RotationStep[],
@@ -354,24 +465,63 @@ export function useLabStore() {
     redoStack.value = []
   }
 
-  function undo() {
-    const prev = undoStack.value.pop()
-    if (!prev) return
-    redoStack.value.push(snapshotRotation(Boolean(prev.team)))
-    if (prev.team) team.value = prev.team
+  /** One entry on the existing rotation stack protects both sides of a joint edit. */
+  function jointMarker() {
+    return { expectedTeam: JSON.stringify(team.value), cursor: cursorTick.value, selected: selectedStepId.value }
+  }
+
+  function settleTeam(next: TeamMemberBuild[]) {
+    clearTimeout(teamHistoryTimer)
+    teamHistoryTimer = undefined
+    team.value = next
+    lastCommittedTeamJson = JSON.stringify(next)
+  }
+
+  function applyWindowPlan(input: ReviewInput, expectedDamage: number) {
+    const result = reviewRotation(input, formulaConfig.value)
+    if (!input.rotationSettings.battleWindowTicks || input.enemyId !== enemyId.value ||
+        !result.summary || result.summary.totalDamage !== expectedDamage) {
+      throw new Error(result.issue?.message ?? '复算结果已过期，请重新对比')
+    }
+    commitPendingTeamEdit()
+    const previous = jointMarker()
+    const next = JSON.parse(JSON.stringify(input)) as ReviewInput
+    pushUndo(true)
+    workspaceVersion++
+    settleTeam(next.team)
+    steps.value = next.steps
+    rotationSettings.value = next.rotationSettings
+    rotationEndTick.value = result.end
+    cursorTick.value = 0
+    selectedStepId.value = steps.value[0]?.id ?? null
+    teamRedoStack.value = []
+    undoStack.value.at(-1)!.joint = { ...previous, expectedTeam: lastCommittedTeamJson }
+  }
+
+  function exchangeRotation(prev: RotationUndoSnapshot, destination: RotationUndoSnapshot[]) {
+    const counter = snapshotRotation(Boolean(prev.team))
+    if (prev.joint && prev.team) {
+      counter.joint = { ...jointMarker(), expectedTeam: JSON.stringify(prev.team) }
+      settleTeam(prev.team)
+      selectedStepId.value = prev.joint.selected
+      cursorTick.value = prev.joint.cursor
+    } else if (prev.team) team.value = prev.team
+    destination.push(counter)
     steps.value = prev.steps
     rotationEndTick.value = prev.endTick
     rotationSettings.value = prev.settings
   }
 
+  function undo() {
+    if (undoStack.value.at(-1)?.joint && !jointUndo.value) { undoTeam(); return }
+    const prev = undoStack.value.pop()
+    if (prev) exchangeRotation(prev, redoStack.value)
+  }
+
   function redo() {
+    if (redoStack.value.at(-1)?.joint && !jointRedo.value) return
     const next = redoStack.value.pop()
-    if (!next) return
-    undoStack.value.push(snapshotRotation(Boolean(next.team)))
-    if (next.team) team.value = next.team
-    steps.value = next.steps
-    rotationEndTick.value = next.endTick
-    rotationSettings.value = next.settings
+    if (next) exchangeRotation(next, undoStack.value)
   }
 
   function remapRotationSlots(slotMap: Map<number, number>) {
@@ -423,6 +573,7 @@ export function useLabStore() {
 
   function undoTeam(): boolean {
     commitPendingTeamEdit()
+    if (jointUndo.value) { undo(); return true }
     const entry = teamUndoStack.value.pop()
     if (!entry) return false
     restoreTeamEdit(entry, teamRedoStack.value)
@@ -431,6 +582,7 @@ export function useLabStore() {
 
   function redoTeam(): boolean {
     commitPendingTeamEdit()
+    if (jointRedo.value) { redo(); return true }
     const entry = teamRedoStack.value.pop()
     if (!entry) return false
     restoreTeamEdit(entry, teamUndoStack.value)
@@ -499,7 +651,9 @@ export function useLabStore() {
   }
 
   function applyEditedSteps(nextSteps: RotationStep[], endShift = 0) {
-    if (rotationEndTick.value > 0) {
+    if (windowTicks.value) {
+      rotationEndTick.value = visualEndTickForBattleDuration(nextSteps, formulaConfig.value, windowTicks.value, true)
+    } else if (rotationEndTick.value > 0) {
       const visualEnd = (rows: RotationStep[]) => {
         const { spans } = buildVisualTimeline(rows, formulaConfig.value, initialForegroundSlot.value)
         let end = 0
@@ -609,6 +763,13 @@ export function useLabStore() {
   }
 
   function importPlazaRotation(item: PlazaRotationItem, goTo: NavPage = 'timeline') {
+    if (publicTeamsEnabled && item.rotationSettings?.battleWindowTicks && (goTo === 'build' || goTo === 'timeline')) {
+      const { team, steps, enemyId, rotationSettings, totalSeconds } = item
+      return openTrial({ team, steps, enemyId, rotationSettings, totalSeconds },
+        { title: item.title, source: '分享码', driver: '' }, goTo)
+    }
+    endTrial()
+    const exact = item.rotationSettings?.battleWindowTicks
     const wantDet = activeDetectiveId.value
     const otherDet = hiddenDetectiveId.value
     workspaceVersion += 1
@@ -619,13 +780,13 @@ export function useLabStore() {
     enemyId.value = item.enemyId
     const importedTeam: TeamMemberBuild[] = JSON.parse(JSON.stringify(item.team))
     for (const m of importedTeam) {
-      if (m.characterId === otherDet) m.characterId = wantDet
+      if (!exact && m.characterId === otherDet) m.characterId = wantDet
     }
     team.value = importedTeam.map(clearUnsupportedRevelation)
     pushUndo()
-    setRotationObjective(item.rotationSettings?.stopAtKill ? 'kill' : 'repeatable')
+    useLoadedSettings(item.rotationSettings)
     const importedSteps: RotationStep[] = JSON.parse(JSON.stringify(item.steps))
-    const aligned = prepareLoadedSteps(importedSteps.map((s) => ({
+    const aligned = exact ? { steps: importedSteps, delay: 0 } : prepareLoadedSteps(importedSteps.map((s) => ({
       ...s,
       actionId: remapDetectiveActionId(s.actionId, otherDet, wantDet),
     })))
@@ -717,9 +878,9 @@ export function useLabStore() {
       const builds: TeamMemberBuild[] = JSON.parse(JSON.stringify(sim.team))
       team.value = builds.map(clearUnsupportedRevelation)
     }
-    const aligned = prepareLoadedSteps(sim.steps)
+    const aligned = sim.rotationSettings?.battleWindowTicks ? { steps: sim.steps, delay: 0 } : prepareLoadedSteps(sim.steps)
     steps.value = aligned.steps
-    setRotationObjective(sim.rotationSettings?.stopAtKill ? 'kill' : 'repeatable')
+    useLoadedSettings(sim.rotationSettings)
     rotationEndTick.value = visualEndTickForBattleDuration(steps.value, formulaConfig.value, sim.timeline.totalTicks) + aligned.delay
     cursorTick.value = 0
     selectedStepId.value = steps.value[0]?.id ?? null
@@ -782,6 +943,7 @@ export function useLabStore() {
     cand: OptimizerCandidate, goTo: 'build' | 'timeline' = 'timeline', replacement?: OptimizerIdleReplacement,
   ) {
     workspaceVersion += 1
+    endTrial()
     workspaceRankingInventory = cand.rankingInventory
     activePlanId.value = null
     const roster = replacement
@@ -791,9 +953,9 @@ export function useLabStore() {
     planNote.value = ''
     team.value = JSON.parse(JSON.stringify(roster.map(clearUnsupportedRevelation)))
     pushUndo()
-    const aligned = prepareLoadedSteps(replacement?.steps ?? cand.steps)
+    const aligned = cand.rotationSettings?.battleWindowTicks ? { steps: replacement?.steps ?? cand.steps, delay: 0 } : prepareLoadedSteps(replacement?.steps ?? cand.steps)
     steps.value = aligned.steps
-    setRotationObjective(cand.rotationSettings?.stopAtKill ? 'kill' : 'repeatable')
+    useLoadedSettings(cand.rotationSettings)
     rotationEndTick.value = visualEndTickForBattleDuration(steps.value, formulaConfig.value,
       replacement?.totalTicks ?? cand.timeline.totalTicks) + aligned.delay
     cursorTick.value = 0
@@ -821,16 +983,29 @@ export function useLabStore() {
     }
   }
 
-  async function saveCurrentPlan(title: string, note = '') {
+  async function saveCurrentPlan(title: string, note = '', asCopy = false) {
     const version = workspaceVersion
     const plan = snapshotWorkspace(title, note)
+    if (asCopy || trial.value) plan.id = 'plan_' + Date.now() + '_' + crypto.getRandomValues(new Uint32Array(2)).join('-')
     await storage.savePlan(plan)
     savedPlans.value = await storage.loadPlans()
-    if (workspaceVersion === version) {
+    if (workspaceVersion === version && !asCopy) {
       activePlanId.value = plan.id
       if (planTitle.value === title) planTitle.value = plan.title
       if (planNote.value.trim() === note.trim()) planNote.value = plan.note
     }
+  }
+
+  async function savePlanCopy(input: ReviewInput, damage: number, title: string) {
+    const replay = reviewRotation(input, formulaConfig.value)
+    if (!replay.summary || replay.summary.totalDamage !== damage) throw new Error('方案条件已变更，请重新试算')
+    const id = 'plan_' + Date.now() + '_' + crypto.getRandomValues(new Uint32Array(2)).join('-')
+    const plan: SavedRotationPlan = {
+      ...snapshotWorkspace(title, ''), id, steps: input.steps, team: input.team, enemyId: input.enemyId, endTick: replay.end,
+      rotationSettings: input.rotationSettings, dps: replay.summary.dps, totalDamage: replay.summary.totalDamage,
+    }
+    await storage.savePlan(JSON.parse(JSON.stringify(plan)))
+    savedPlans.value = await storage.loadPlans()
   }
 
   async function savePublicationPlan(plan: SavedRotationPlan, fromWorkspace: boolean) {
@@ -849,14 +1024,15 @@ export function useLabStore() {
   function loadSavedPlan(plan: SavedRotationPlan, destination: 'build' | 'timeline' = 'timeline') {
     workspaceVersion += 1
     workspaceRankingInventory = undefined
+    endTrial()
     activePlanId.value = plan.id
     planTitle.value = plan.title
     planNote.value = plan.note
     enemyId.value = plan.enemyId
     team.value = JSON.parse(JSON.stringify(plan.team.map(clearUnsupportedRevelation)))
     pushUndo()
-    setRotationObjective(plan.rotationSettings?.stopAtKill ? 'kill' : 'repeatable')
-    const aligned = prepareLoadedSteps(plan.steps)
+    useLoadedSettings(plan.rotationSettings)
+    const aligned = windowTicks.value ? { steps: plan.steps, delay: 0 } : prepareLoadedSteps(plan.steps)
     steps.value = aligned.steps
     const visualSteps = availableSteps(plan.steps).filter((step) => step.timeBasis)
     const battleEnd = calculationTickFromVisual(plan.endTick ?? 0, buildVisualTimeline(visualSteps, formulaConfig.value).intervals)
@@ -876,7 +1052,7 @@ export function useLabStore() {
   }
 
   async function persistFormulaConfig() {
-    await storage.saveFormulaConfig(formulaConfig.value)
+    if (!trial.value) await storage.saveFormulaConfig(formulaConfig.value)
   }
 
   async function initFromIndexedDb() {
@@ -888,7 +1064,7 @@ export function useLabStore() {
     if (workspaceVersion === version && !steps.value.length) restoreWorkspace()
     workspaceReady = true
     // Sync Detective gender preference on startup (e.g. if user chose Male Detective)
-    if (detectiveGender.value === 'male') {
+    if (detectiveGender.value === 'male' && !windowTicks.value) {
       await setDetectiveGender('male')
     }
     persistWorkspace()
@@ -910,6 +1086,7 @@ export function useLabStore() {
     planTitle,
     planNote,
     clipboardSteps,
+    trial, openTrial, endTrial, windowTicks, fixedInput, applyWindowPlan, jointUndo, jointRedo, changeWindow,
     runLoadoutRankingForSlot,
     importPlazaRotation,
     team,
@@ -963,6 +1140,7 @@ export function useLabStore() {
     persistActiveBox,
     savedPlans,
     saveCurrentPlan,
+    savePlanCopy,
     snapshotWorkspace,
     savePublicationPlan,
     loadSavedPlan,

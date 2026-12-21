@@ -1,0 +1,459 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
+import {
+  ACTION_MAP, CHARACTER_MAP, MOTIVE_MAP, REVELATION_MAP, SUIT_MAP, CATALYST_MAP,
+  getMotiveRefinement, getEquippedGear, getRevelationResearchEffects, computeTeamCatalystPower,
+  getTeamCatalystPowerLimit, gearChoices, gearIssue, growthChoices, rankWindowGear, withGear,
+  evaluateGear, optimizeWindowGear, measureInputs,
+  type CharacterLoadoutRankingResult, type GearChoice, type GearScope,
+  type EquipmentReplay, type JointRequest, type JointResult, type WindowGearInput, type TeamMemberBuild,
+} from '@sp-lab/engine'
+import { useLabStore } from '../composables/useLabStore'
+import { callWorker } from '../workers/engineClient'
+import LoadoutRankComparison from './LoadoutRankComparison.vue'
+
+const props = defineProps<{ slot: number; focusGear?: 'motive' | 'suit' | 'book' }>()
+const store = useLabStore()
+const tabs = { motive: '动机', suit: '行装', book: '启示', note: '附记', growth: '养成' }
+type Tab = keyof typeof tabs
+const tab = ref<Tab>(props.focusGear ?? 'motive')
+const scope = ref<GearScope>('theory')
+const budget = ref(16)
+const busy = ref('')
+const error = ref('')
+const feedback = ref('')
+const includeCatalysts = ref(false)
+const ranking = shallowRef<CharacterLoadoutRankingResult>()
+const results = shallowRef<JointResult>()
+const mode = ref<'fixed' | 'joint'>('fixed')
+const selected = ref('')
+const compareEl = ref<HTMLElement>()
+const panel = ref<HTMLElement>()
+const all = ref(false)
+let version = 0
+
+const q = computed<WindowGearInput>(() => {
+  const field = measureInputs(store.timelineResult.value).field
+  const preferred = store.team.value.findIndex(b => b.characterId === store.trial.value?.driver)
+  const driverSlot = field[preferred] === Math.max(...field) ? preferred : field.indexOf(Math.max(...field))
+  return {
+    input: store.fixedInput.value!, slot: props.slot, config: store.formulaConfig.value, driverSlot,
+    scope: scope.value, box: scope.value === 'owned' ? store.activeBox.value : undefined,
+  }
+})
+const base: GearChoice = { id: 'current', kind: 'current', label: '当前配置', patch: {} }
+const current = computed(() => q.value.input.team[props.slot])
+const actor = computed(() => CHARACTER_MAP.get(current.value.characterId!)!)
+const pool = computed(() => ranking.value ? gearChoices(q.value, ranking.value) : [base])
+const rapid = computed(() => pool.value.find(c => c.kind === 'quick'))
+const set = computed(() => {
+  if (!ranking.value) return []
+  if (tab.value === 'growth') return growthChoices(q.value).map(c => {
+    if (c.blocked) return c
+    const r = evaluateGear(q.value, c)
+    return { ...c, quickDps: r.score?.dps, warning: r.problem }
+  }).sort((a,b) => (b.quickDps ?? 0) - (a.quickDps ?? 0))
+  return pool.value.filter(c => c.kind === tab.value || tab.value === 'suit' && c.kind === 'mixed')
+})
+const fixedBase = computed(() => evaluateGear(q.value, base))
+const planned = computed(() => results.value?.rows.filter(r => r.choice.kind !== 'current')
+  .sort((a, b) => (b.planned.score?.totalDamage ?? -1) - (a.planned.score?.totalDamage ?? -1)) ?? [])
+const choices = computed(() => mode.value === 'fixed' ? set.value : planned.value.map(r => r.choice))
+const visible = computed(() => all.value ? choices.value : choices.value.slice(0, 6))
+const activeChoice = computed(() => {
+  const list = [...choices.value, ...pool.value]
+  return list.find(c => c.id === selected.value) ?? choices.value.find(c => !c.blocked) ?? base
+})
+const headToHead = computed(() => results.value?.rows.find(r => r.choice.id === activeChoice.value.id))
+const fixed = computed(() => headToHead.value?.fixed ?? evaluateGear(q.value, activeChoice.value))
+const baseline = computed(() => results.value?.baseline ?? {
+  choice: base, fixed: fixedBase.value, planned: {} as EquipmentReplay, calls: 0, legal: 0,
+})
+const rows = computed(() => {
+  const a = baseline.value, b = headToHead.value
+  return [
+    { key: 'G0/A0', label: '原装 · 原轴', replay: a.fixed },
+    { key: 'G1/A0', label: '换装 · 原轴', replay: fixed.value, compare: a.fixed },
+    ...(b ? [
+      { key: 'G0/R0', label: '原装 · 重排', replay: a.planned },
+      { key: 'G1/R1', label: '换装 · 重排', replay: b.planned, compare: a.planned },
+    ] : []),
+  ]
+})
+const chosen = computed(() => mode.value === 'joint' ? headToHead.value?.planned : fixed.value)
+const alternative = computed(() => withGear(q.value.input.team, props.slot, activeChoice.value))
+const edited = computed(() => alternative.value[props.slot])
+const display = (n: number) => n.toLocaleString('zh-CN')
+const signed = (n: number) => (n > 0 ? '+' : '') + display(n)
+function delta(value?: number, from?: number) {
+  if (value === undefined || from === undefined) return '—'
+  const change = value - from
+  return signed(change) + (from ? ` (${change > 0 ? '+' : ''}${(change / from * 100).toFixed(2)}%)` : '')
+}
+const metric = (r: EquipmentReplay) => r?.score?.dps
+function entryDps(c: GearChoice) {
+  if (c.blocked) return
+  if (mode.value === 'joint') return planned.value.find(r => r.choice.id === c.id)?.planned.score?.dps
+  return c.warning ? undefined : c.quickDps
+}
+const benchmark = computed(() => metric(mode.value === 'joint' ? baseline.value.planned : fixedBase.value))
+const firstBest = computed(() => Math.max(1, benchmark.value ?? 0, ...choices.value.map(c => entryDps(c) ?? 0)))
+function detail(b: TeamMemberBuild) {
+  const m = MOTIVE_MAP.get(b.motiveId ?? '')
+  const book = REVELATION_MAP.get(b.revelationId ?? '')
+  const suit = SUIT_MAP.get(b.suitId ?? '')
+  const pieces = getEquippedGear(b)
+  const power = computeTeamCatalystPower(b === edited.value ? alternative.value : q.value.input.team)
+  return {
+    motive: m ? `${m.name} · ${m.profession} · ${m.rarity}★ · Lv.${b.motiveLevel ?? 80} R${b.motiveRefinement}` : '无动机',
+    effects: m && getMotiveRefinement(m, b.motiveRefinement)?.desc,
+    book: book ? `${book.name} · ${book.rarity}★ · 研读 ${b.revelationStudyLevels[0]}` : '无启示',
+    passive: book?.passiveText,
+    suit: suit?.name ?? (pieces.length ? '混搭' : '无行装'),
+    parts: pieces.map(p => `${p.name} ${p.rarity}★ Lv.${p.level} +${p.refinement}`).join(' / '),
+    suitEffect: [suit?.effectText, suit?.threshold?.desc].filter(Boolean).join(' '),
+    notes: getRevelationResearchEffects(b.revelationResearch).map(n => n.label).join(' / ') || '无附记',
+    power, icon: m?.iconUrl, bookIcon: book?.iconUrl, suitIcon: suit?.iconUrl,
+  }
+}
+const configRows = computed(() => [detail(current.value), detail(edited.value)])
+const beforeAfter = computed(() => [current.value, edited.value].map((b, i) => {
+  const { kind, label, icon } = activeChoice.value
+  const c = configRows.value[i]
+  const m = MOTIVE_MAP.get(b.motiveId ?? '')
+  const r = REVELATION_MAP.get(b.revelationId ?? '')
+  if (kind === 'motive') return { name: m ? `${m.name} R${b.motiveRefinement}` : '未装备', icon: c.icon, effect: c.effects }
+  if (kind === 'book') return { name: r ? `${r.name} · ${r.rarity}★` : '未装备', icon: c.bookIcon, effect: c.passive }
+  if (kind === 'suit' || kind === 'mixed') return { name: c.suit, icon: c.suitIcon, effect: c.suitEffect }
+  if (kind === 'note') return { name: c.notes }
+  return i ? { name: label, icon } : { name: '当前配置' }
+}))
+const personalPct = computed(() => {
+  const start = (mode.value === 'joint' ? baseline.value.planned : fixedBase.value).score?.damageBySlot[props.slot]
+  const end = chosen.value?.score?.damageBySlot[props.slot]
+  return start && end != null ? end * 100 / start : null
+})
+const limit = computed(() => getTeamCatalystPowerLimit(q.value.config.maxTeamCatalystPower))
+const changedName = computed(() => activeChoice.value.label)
+const reportMode = computed(() => scope.value === 'theory' ? '同研读、同附记预算 · 启示只换五星' :
+  scope.value === 'owned' ? '只用当前仓库实物，整队检查占用' : '跟随原启示星级与附记预算')
+const title = (c: GearChoice) => c.kind === 'motive' ? c.label + ' R' + c.patch.motiveRefinement :
+  c.kind === 'book' ? c.label + ' · ' + REVELATION_MAP.get(c.patch.revelationId!)?.rarity + '★' : c.label
+function reason(err: unknown) { return err instanceof Error ? err.message : '无法完成当前计算' }
+function scrollHead() { nextTick(() => panel.value?.scrollIntoView({ block: 'start' })) }
+function select(c: GearChoice) {
+  selected.value = c.id
+  feedback.value = ''
+  nextTick(() => compareEl.value?.scrollIntoView({ block: 'nearest' }))
+}
+function chooseTab(t: Tab) {
+  tab.value = t
+  mode.value = 'fixed'
+  selected.value = ''
+  all.value = false
+  feedback.value = ''
+}
+async function refresh() {
+  const n = ++version
+  ranking.value = results.value = undefined
+  mode.value = 'fixed'
+  selected.value = error.value = busy.value = ''
+  all.value = false
+  if (!q.value.input) return
+  try {
+    const data: WindowGearInput = JSON.parse(JSON.stringify(q.value))
+    const problem = gearIssue(data, base) || fixedBase.value.problem
+    if (problem) throw new Error(problem)
+    busy.value = '正在按当前练度评估原轴…'
+    const rank = await callWorker('window_loadout', data, () => rankWindowGear(data))
+    if (n !== version) return
+    if (rank.baselineDps !== metric(fixedBase.value)) throw new Error('基准不一致，请重新载入')
+    ranking.value = rank
+  } catch (err) { if (n === version) error.value = reason(err) }
+  finally { if (n === version) busy.value = '' }
+}
+watch(() => JSON.stringify(q.value), refresh, { immediate: true })
+watch(() => props.focusGear, k => chooseTab(k ?? 'motive'))
+onMounted(scrollHead)
+
+async function joint(only?: GearChoice) {
+  if (busy.value || !ranking.value) return
+  const n = ++version
+  error.value = feedback.value = ''
+  busy.value = '重新搜索原装和候选手法…'
+  const request: JointRequest = { ...q.value, budget: budget.value, rounds: 2, seed: 103,
+    choices: only ? [only] : undefined, catalysts: !only && includeCatalysts.value }
+  const rank = ranking.value
+  try {
+    const res = await callWorker<JointResult>('window_gear', { request, rank }, () => optimizeWindowGear(request, rank))
+    if (n !== version) return
+    results.value = res
+    mode.value = 'joint'
+    selected.value = only?.id ?? (res.best.choice.id === 'current' ? planned.value[0]?.choice.id : res.best.choice.id) ?? ''
+    all.value = false
+    scrollHead()
+  } catch (err) { if (n === version) error.value = reason(err) }
+  finally { if (n === version) busy.value = '' }
+}
+function apply(plan: EquipmentReplay | undefined, choice: GearChoice, jump = false) {
+  if (!plan?.steps || !plan.score || busy.value) return
+  try {
+    const problem = gearIssue(q.value, choice)
+    if (problem) throw new Error(problem)
+    const team = withGear(q.value.input.team, props.slot, choice)
+    store.applyWindowPlan({ ...q.value.input, team, steps: plan.steps }, plan.score.totalDamage)
+    feedback.value = '已应用 ' + choice.label + '，后续以当前装备为基准'
+    if (jump) { store.activePage.value = 'timeline'; window.scrollTo(0, 0) }
+    else scrollHead()
+  } catch (err) { error.value = reason(err) }
+}
+const metrics = [
+  ['totalDamage', '总伤害'], ['directWithoutExecution', '直伤（不含处决）'], ['execution', '处决'], ['resonanceDamage', '谐振'],
+  ['resonanceCount', '谐振次数'], ['skills', '技能次数'], ['ultimates', '绝技次数'], ['switches', '切换次数'],
+] as const
+const spanNames = computed(() => [...new Set(rows.value.flatMap(r => r.replay.spans?.map(s => s.name) ?? []))])
+function firstUlt(r: EquipmentReplay) {
+  const tick = r.score?.firstUltimate[props.slot]
+  return tick != null ? (tick / 10).toFixed(1) + ' 秒' : '—'
+}
+const pct = (n?: number) => n == null ? '—' : (n * 100).toFixed(1) + '%'
+async function saveAlternative() {
+  const r = chosen.value
+  if (!r?.score || !r.steps) return
+  try {
+    await store.savePlanCopy({ ...q.value.input, team: alternative.value, steps: r.steps }, r.score.totalDamage,
+      (actor.value.name + ' · ' + changedName.value).slice(0, 60))
+    feedback.value = '候选已另存，当前配置未改变'
+  } catch (err) { error.value = reason(err) }
+}
+async function saveCopy() {
+  try {
+    await store.saveCurrentPlan((store.planTitle.value || actor.value.name) + ' · 配装试算', store.planNote.value, true)
+    feedback.value = '已另存到本机方案'
+  } catch (err) { error.value = reason(err) }
+}
+</script>
+
+<template>
+  <section ref="panel" class="window-gear" aria-label="配装与手法">
+    <header class="options">
+      <div class="tabline">
+        <button type="button" class="btn btn-sm" :class="{ 'btn-primary': mode === 'fixed' }" @click="chooseTab(tab)">沿用原轴</button>
+        <button type="button" class="btn btn-sm" :class="{ 'btn-primary': mode === 'joint' }"
+          :disabled="!!busy || !ranking" @click="joint()">配装与手法一起优化</button>
+        <select v-model="scope" class="field-select" :disabled="!!busy" aria-label="装备范围">
+          <option value="theory">公开理论</option><option value="owned">个人仓库</option><option value="recorded">历史同星</option>
+        </select>
+        <details class="limits">
+          <summary>搜索范围</summary>
+          <div class="row">
+            <label>每项每轮
+              <select v-model.number="budget" class="field-select" :disabled="!!busy">
+                <option v-for="n in [8, 16, 48, 120]" :key="n" :value="n">{{ n }} 次</option>
+              </select>
+            </label>
+            <label><input v-model="includeCatalysts" type="checkbox" :disabled="!!busy" /> 加试全队催化剂</label>
+          </div>
+          <small>最多两轮，保留当前配置。比较前列、资源变化、团队增益和部分两两组合。每轮将领先轴交叉复验，未穷举。</small>
+        </details>
+      </div>
+      <div class="row baseline">
+        <span>{{ actor.name }} · {{ store.windowTicks.value! / 10 }} 秒</span>
+        <strong v-if="fixedBase.score">原装 {{ display(fixedBase.score.dps) }} DPS</strong>
+        <span>{{ reportMode }}</span>
+      </div>
+      <div v-if="feedback || store.jointUndo.value || store.jointRedo.value" class="row action-row">
+        <span role="status">{{ feedback }}</span>
+        <button v-if="store.jointUndo.value" class="btn btn-sm" @click="store.undo(); feedback = '已恢复上一套配装和排轴'">撤销替换</button>
+        <button v-if="store.jointRedo.value" class="btn btn-sm" @click="store.redo(); feedback = '已重做'">重做替换</button>
+        <button class="btn btn-sm" @click="store.activePage.value = 'timeline'">查看当前轴</button>
+        <button class="btn btn-sm" @click="saveCopy()">另存配置</button>
+      </div>
+    </header>
+    <div v-if="error" class="problem" role="alert">{{ error }} <button class="btn btn-sm" @click="refresh">重新检查</button></div>
+    <div v-if="busy" role="status" class="pending">{{ busy }} <progress /></div>
+    <template v-if="ranking">
+      <div v-if="mode === 'fixed'" class="row category">
+        <button v-for="(name, k) of tabs" :key="k" class="btn btn-sm" :aria-pressed="tab === k" :disabled="!!busy" @click="chooseTab(k)">{{ name }}</button>
+        <button v-if="rapid" class="btn btn-sm" :disabled="!!busy" @click="select(rapid)">快速推荐组合</button>
+      </div>
+      <p v-if="mode === 'fixed'" class="sub">{{ ranking.motives.length }} 件动机 · {{ ranking.suits.length }} 项行装 ·
+        {{ ranking.revelations.length }} 本启示 · {{ ranking.researchNotes.length }} 项附记。灰色项注明限制。</p>
+      <template v-else-if="results">
+        <p class="sub">入围 {{ results.rows.length }} / {{ results.screened }} · {{ results.rounds }} 轮 × 每项至多 {{ results.budget }} 次 ·
+          合法 {{ results.legal }} / {{ results.calls }} 次 · 交叉复验 {{ results.crossChecks }} 次 · {{ (results.elapsedMs / 1000).toFixed(1) }} 秒</p>
+        <div class="row winner">本轮最高 {{ results.best.choice.label }} · {{ display(results.best.planned.score!.dps) }} DPS
+          <button v-if="results.best.choice.kind === 'current' && results.best.planned.score!.totalDamage > fixedBase.score!.totalDamage"
+            class="btn btn-sm" @click="apply(results.best.planned, base)">采用原装新轴</button>
+        </div>
+      </template>
+
+      <section v-if="activeChoice.kind !== 'current'" ref="compareEl" class="compare" aria-label="换装对照" :aria-busy="!!busy">
+        <div class="before-after">
+          <div v-for="(part, i) in beforeAfter" :key="i" class="compare-name">
+            <img v-if="part.icon" :src="part.icon" alt="" />
+            <strong>{{ part.name }}</strong>
+          </div>
+        </div>
+        <div class="outcomes">
+          <div v-for="cell in rows" :key="cell.key" class="outcome" :data-cell="cell.key">
+            <span>{{ cell.label }}</span>
+            <template v-if="cell.replay.score">
+              <b>{{ display(cell.replay.score.dps) }} <small>DPS</small></b>
+              <small v-if="cell.compare" :class="cell.replay.score.dps >= (cell.compare.score?.dps ?? 0) ? 'gain' : 'loss'">
+                {{ delta(cell.replay.score.dps, metric(cell.compare)) }}
+              </small>
+            </template>
+            <small v-else class="loss">{{ cell.replay.problem }}</small>
+          </div>
+        </div>
+        <div v-if="chosen?.score && benchmark" class="bar">
+          <LoadoutRankComparison :first="chosen.score.dps >= firstBest" :item="{
+            pctOfBaseline: chosen.score.dps * 100 / benchmark, deltaDps: chosen.score.dps - benchmark, personalPctOfBaseline: personalPct,
+            pctOfBest: Math.min(100, chosen.score.dps * 100 / firstBest),
+          }" />
+        </div>
+        <div class="gear-desc">
+          <p v-if="beforeAfter[0].effect"><b>原装</b>{{ beforeAfter[0].effect }}</p>
+          <p v-if="beforeAfter[1].effect || activeChoice.description"><b>候选</b>{{ beforeAfter[1].effect || activeChoice.description }}</p>
+        </div>
+        <div class="row">
+          <button v-if="mode === 'fixed'" class="btn btn-sm btn-primary" :disabled="!fixed.score || !!busy" @click="apply(fixed, activeChoice)">应用到当前队伍</button>
+          <button v-if="mode === 'fixed'" class="btn btn-sm" :disabled="!!busy || !!activeChoice.blocked" @click="joint(activeChoice)">仅此项与原装重排</button>
+          <button v-if="mode === 'joint'" class="btn btn-sm btn-primary" :disabled="!chosen?.score || !!busy" @click="apply(chosen, activeChoice)">一起应用</button>
+          <button v-if="mode === 'joint'" class="btn btn-sm" :disabled="!chosen?.score || !!busy" @click="apply(chosen, activeChoice, true)">应用并看新轴</button>
+          <button v-if="mode === 'joint'" class="btn btn-sm" :disabled="!fixed.score || !!busy" @click="apply(fixed, activeChoice)">只换装</button>
+          <button class="btn btn-sm" :disabled="!chosen?.score || !!busy" @click="saveAlternative()">另存此方案</button>
+        </div>
+        <details>
+          <summary>查看配装、效果与限制</summary>
+          <div class="configs">
+            <div v-for="(b,i) in configRows" :key="i">
+              <b>{{ i ? '候选' : '原装' }}</b>
+              <strong><img v-if="b.icon" :src="b.icon" alt="" />{{ b.motive }}</strong>
+              <p>{{ b.effects || '未记录被动' }}</p>
+              <strong><img v-if="b.bookIcon" :src="b.bookIcon" alt="" />{{ b.book }}</strong>
+              <p>{{ b.passive }}</p>
+              <span>附记 · {{ b.notes }}</span>
+              <strong><img v-if="b.suitIcon" :src="b.suitIcon" alt="" />{{ b.suit }}</strong>
+              <p>{{ b.parts }}</p><p>{{ b.suitEffect }}</p>
+              <span>全队催化剂功率 {{ b.power }} / {{ limit }}</span>
+            </div>
+          </div>
+          <p v-if="activeChoice.catalysts" v-for="m in alternative" :key="m.slot">
+            {{ CHARACTER_MAP.get(m.characterId!)?.name }} · {{ m.catalystIds?.map(i => CATALYST_MAP.get(i)?.name).join(' / ') || '无催化剂' }}
+          </p>
+          <small>来源为本版原生装备目录，获取地点未核实。动机限同身份，整队检查独占、前置和功率。{{ reportMode }}。</small>
+        </details>
+        <details>
+          <summary>伤害拆解、首大与增益覆盖</summary>
+          <div class="breakdown">
+            <table>
+              <thead><tr><th>全队</th><th v-for="r in rows" :key="r.key">{{ r.label }}</th></tr></thead>
+              <tbody>
+                <tr v-for="[key, name] of metrics" :key="key">
+                  <th>{{ name }}</th>
+                  <td v-for="r in rows" :key="r.key">{{ r.replay.score ? display(r.replay.score[key]) : '—' }}</td>
+                </tr>
+                <tr><th>本人首大</th><td v-for="r in rows" :key="r.key">{{ firstUlt(r.replay) }}</td></tr>
+                <tr><th>动机触发</th><td v-for="r in rows" :key="r.key">{{ r.replay.triggers ?? '—' }}</td></tr>
+                <tr><th>动机覆盖</th><td v-for="r in rows" :key="r.key">{{ pct(r.replay.uptime) }}</td></tr>
+                <tr v-for="name in spanNames" :key="name"><th>{{ name }}</th>
+                  <td v-for="r in rows" :key="r.key">{{ pct(r.replay.spans?.find(s => s.name === name)?.share) }}</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <small>全队直伤扣除处决后单列，处决触发的谐振只计入谐振。首大使用战斗时间。按本人提供的增益区间取并集，分发多人只计一次规则触发。常驻和未记录的特殊被动显示 —。</small>
+        </details>
+        <details v-if="chosen?.steps">
+          <summary>{{ mode === 'joint' ? '查看新轴' : '查看原轴' }} · {{ chosen.steps.length }} 步</summary>
+          <ol class="sequence">
+            <li v-for="s in chosen.steps" :key="s.id">
+              <time>{{ (s.startTick / 10).toFixed(1) }} 秒</time>
+              {{ CHARACTER_MAP.get(alternative[s.slot].characterId!)?.name }} · {{ ACTION_MAP.get(s.actionId)?.shortName }}
+            </li>
+          </ol>
+        </details>
+      </section>
+
+      <p v-if="!choices.length" class="sub">当前条件没有可用替代。请检查持有、槽位与养成上限。</p>
+      <div class="choices">
+        <button v-for="c in visible" :key="c.id" type="button" class="gear-choice" :disabled="!!busy" @click="select(c)"
+          :aria-pressed="activeChoice.id === c.id" :class="{ excluded: !!c.blocked }">
+          <img v-if="c.icon" :src="c.icon" alt="" />
+          <span>{{ title(c) }}<small v-if="c.blocked">{{ c.blocked }}</small></span>
+          <b v-if="entryDps(c) != null">{{ display(entryDps(c)!) }} DPS</b>
+          <small v-else>{{ c.blocked ? '受限' : mode === 'fixed' ? '原轴失效' : '未找到合法轴' }}</small>
+          <small v-if="entryDps(c) != null" :class="entryDps(c)! >= benchmark! ? 'gain' : 'loss'">{{ delta(entryDps(c), benchmark) }}</small>
+        </button>
+      </div>
+      <button v-if="choices.length > 6" class="btn btn-sm show-all" @click="all = !all">
+        {{ all ? '收起' : '查看全部 ' + choices.length + ' 项' }}
+      </button>
+    </template>
+  </section>
+</template>
+
+<style scoped>
+.window-gear { scroll-margin-top: 76px; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.window-gear p { margin: 0; }
+.tabline, .row, .compare-name, .pending, .configs strong { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+.options { display: grid; gap: 8px; }
+.options select { width: auto; font-size: 12px; padding: 5px 8px; }
+.baseline, .sub, .outcome span, .configs p, .configs span, details > small, .gear-desc { font-size: 12px; color: var(--text-secondary); line-height: 1.65; }
+.baseline strong, .winner, .action-row { color: var(--accent); }
+.category button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.pending, .problem, .winner { padding: 9px; background: var(--bg-subtle); border-radius: 7px; }
+.problem, .loss { color: var(--danger); }
+.gain { color: var(--success); }
+.compare { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); border: 1px solid var(--border-strong); padding: 12px; border-radius: 10px; }
+.compare-name { flex-wrap: nowrap; min-width: 0; }
+.compare-name strong { font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.compare-name img { flex-shrink: 0; }
+.gear-desc b { padding-right: 6px; color: var(--text-primary); }
+.gear-desc p + p { margin-top: 5px; }
+.gear-desc p + p b { color: var(--accent); }
+.window-gear img { width: 30px; height: 30px; object-fit: contain; border-radius: 5px; }
+.before-after, .outcomes, .configs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.outcome { display: grid; align-content: start; gap: 2px; padding: 8px 10px; border-radius: 8px; background: var(--bg-subtle); }
+.outcome:nth-child(even) { background: var(--accent-soft); }
+.outcome b { font-size: 17px; }
+.outcome b small { font-size: 11px; }
+.outcome small, .gear-choice small { font-size: 12px; }
+.bar { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 12px; }
+details { border-top: 1px solid var(--border-subtle); padding-top: 6px; }
+summary { color: var(--accent); font-weight: 600; cursor: pointer; padding: 3px 0; }
+.limits { border: 0; padding: 0; font-size: 12px; }
+.limits[open] { flex-basis: 100%; }
+.configs { gap: 14px; margin: 9px 0; }
+.configs strong { margin-top: 9px; }
+.configs p { overflow-wrap: anywhere; }
+.breakdown { overflow-x: auto; margin: 8px 0; }
+.breakdown table { min-width: 100%; border-collapse: collapse; font-size: 12px; }
+.breakdown th, .breakdown td { border-bottom: 1px solid var(--border-subtle); padding: 6px; text-align: right; white-space: nowrap; }
+.breakdown th:first-child { text-align: left; }
+.sequence { padding-left: 28px; max-height: 260px; overflow: auto; line-height: 1.85; }
+.sequence time { display: inline-block; width: 64px; color: var(--text-secondary); }
+.choices { display: grid; gap: 5px; }
+.gear-choice { display: grid; grid-template-columns: auto minmax(0,1fr) auto minmax(112px, auto); align-items: center;
+  padding: 8px; border: 1px solid var(--border-subtle); background: var(--bg-surface); border-radius: 8px; gap: 8px; text-align: left;
+  color: var(--text-primary); font: inherit; cursor: pointer; }
+.gear-choice span { grid-column: 2; overflow-wrap: anywhere; }
+.gear-choice small { display: block; }
+.gear-choice > small:last-child { text-align: right; }
+.gear-choice:hover { background: var(--bg-hover); }
+.gear-choice[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.gear-choice.excluded { color: var(--text-secondary); background: var(--bg-subtle); }
+.show-all { justify-self: start; }
+@media (max-width: 680px) {
+  .window-gear { scroll-margin-top: 196px; }
+  .compare { padding: 9px; }
+  .bar, .configs { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .gear-choice { grid-template-columns: auto 1fr auto; gap: 5px; font-size: 12px; }
+  .gear-choice > small { grid-column: 2 / -1; }
+  .outcome { padding: 6px; }
+  .compare-name { gap: 4px; }
+  .compare-name strong { font-size: 12px; }
+  .compare-name img { width: 24px; height: 24px; }
+}
+</style>

@@ -20,6 +20,7 @@ const props = withDefaults(
     placeholder?: string
     searchable?: boolean
     columns?: 1 | 2
+    inspectLabel?: string
     multilineSublabel?: boolean
     hideSelectedSublabel?: boolean
   }>(),
@@ -31,6 +32,7 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
+  (e: 'inspect'): void
   (e: 'update:modelValue', val: string | null): void
 }>()
 
@@ -98,12 +100,13 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="rootRef" class="ap-root">
+  <div ref="rootRef" class="ap-root" :class="{ inspectable: inspectLabel }">
     <button
       type="button"
       class="ap-trigger"
       :class="[selectedOption?.rarity ? `ap-r${selectedOption.rarity}` : '', { open }]"
-      @click="toggle"
+      :title="inspectLabel"
+      @click="inspectLabel ? emit('inspect') : toggle()"
     >
       <div class="ap-thumb-wrap">
         <img v-if="selectedOption?.iconUrl" :src="selectedOption.iconUrl" class="ap-thumb" alt="" />
@@ -133,8 +136,9 @@ onBeforeUnmount(() => {
           >{{ selectedSublabel }}</span>
         </div>
       </div>
-      <span class="ap-caret">▾</span>
+      <span v-if="!inspectLabel" class="ap-caret">▾</span>
     </button>
+    <button v-if="inspectLabel" type="button" class="ap-manual btn btn-sm" :aria-label="placeholder" :title="placeholder" @click="toggle">▾</button>
 
     <div v-if="open" class="ap-popover">
       <div v-if="searchable && options.length > 5" class="ap-search-bar">
@@ -197,6 +201,8 @@ onBeforeUnmount(() => {
   position: relative;
   width: 100%;
 }
+.ap-root.inspectable { display: grid; grid-template-columns: minmax(0, 1fr) 34px; gap: 3px; }
+.ap-manual { align-self: stretch; padding: 0; }
 .ap-trigger {
   width: 100%;
   display: flex;
