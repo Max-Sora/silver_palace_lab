@@ -41,3 +41,21 @@ describe('four-slot transport', () => {
     expect(() => reviewRotation(input, config)).toThrow(/第 1 步/)
   })
 })
+
+test('does not turn mixed gear into a complete set or allow excess refinement', () => {
+  const team = example().team
+  const b = team[0]
+  b.suitPieceCount = 4
+  b.gearIds = []
+  expect(() => checkReviewTeam(team, config)).toThrow(/行装/)
+  b.gearIds = undefined
+  b.gearRefinements = { '项链': 6 }
+  expect(() => checkReviewTeam(team, config)).toThrow(/精炼/)
+  const m = example().team
+  const wearer = m.find(a => CHARACTER_MAP.get(a.characterId!)?.profession === '凶手')!
+  wearer.motiveId = '12044008'
+  wearer.motiveRefinement = 1
+  expect(() => checkReviewTeam(m, config)).not.toThrow()
+  wearer.motiveRefinement = 2
+  expect(() => checkReviewTeam(m, config)).toThrow(/动机/)
+})

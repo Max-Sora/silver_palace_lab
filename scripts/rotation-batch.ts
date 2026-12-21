@@ -44,7 +44,10 @@ function run(task: Task) {
       startResources: rotationSettings.startResources, budget: task.budget, seed: task.seed,
       driverSlot: task.driverSlot, requireAll: task.requireAll, tolerance: task.tolerance,
       warmStarts: task.warmStarts, locked: task.locked, diagnostics: task.diagnostics })
-    for (const plan of plans.top) {
+    // Ease selection can be outside the damage top eight. Check both lanes.
+    const selected = new Set(plans.top)
+    if (plans.regular) selected.add(plans.regular)
+    for (const plan of selected) {
       const replay = reviewRotation({ ...scenario, steps: plan.steps }, config)
       if (!replay.summary || replay.summary.totalDamage !== plan.score.totalDamage) throw new Error('最终候选复核失败')
     }

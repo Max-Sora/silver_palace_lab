@@ -2,7 +2,7 @@ import { ACTION_MAP, CHARACTER_MAP, ENEMY_MAP, REVELATION_MAP, MOTIVE_MAP, CATAL
   MAX_CATALYSTS_PER_MEMBER, REACTOR_MAX, SUIT_MAP, computeTeamCatalystPower, getTeamCatalystPowerLimit } from './catalog'
 import { GEAR_MAP, getEquippedGear } from './gear'
 import { getCharacterBreakStage, getTalentNodes } from './talents'
-import { getMotiveBreakStage } from './stats'
+import { getMotiveBreakStage, getMotiveRefinementCap } from './stats'
 import { CATALYST_PREREQUISITES } from './catalystEffects'
 import { getRevelationResearchLevels } from './revelationResearch'
 import { alignCoaxialSwitches, getDetachPointTicks, visualEndTickForBattleDuration } from './timelineTiming'
@@ -48,7 +48,7 @@ export function checkReviewTeam(team: TeamMemberBuild[], config: FormulaConfig) 
     if (build.motiveId && (!MOTIVE_MAP.has(build.motiveId) ||
       (build.motiveBreakStage != null && getMotiveBreakStage(build.motiveLevel ?? 80, build.motiveBreakStage) !== build.motiveBreakStage) ||
       MOTIVE_MAP.get(build.motiveId)?.profession !== character.profession ||
-      !integerIn(build.motiveRefinement, 1, 5) || !integerIn(build.motiveLevel ?? 80, 1, 80))) {
+      !integerIn(build.motiveRefinement, 1, getMotiveRefinementCap(MOTIVE_MAP.get(build.motiveId)!)) || !integerIn(build.motiveLevel ?? 80, 1, 80))) {
       throw new Error(`${character.name} 的动机不兼容`)
     }
     if (build.gearIds && !Array.isArray(build.gearIds)) throw new Error('行装列表格式错误')
@@ -62,15 +62,22 @@ export function checkReviewTeam(team: TeamMemberBuild[], config: FormulaConfig) 
       }
       occupied.add(piece.slot)
     }
+    // Derive the set from individual pieces, just as equipGear does. Never let a mix retain a four-piece flag.
+    const pieces = getEquippedGear(build)
+    const setId = pieces.length && pieces.every(p => p.suitId === pieces[0].suitId) ? pieces[0].suitId : null
+    if (build.suitId !== setId || build.suitPieceCount !== (setId ? pieces.length : 0) ||
+        Object.entries(build.gearRefinements ?? {}).some(([slot, n]) =>
+          !pieces.some(p => p.slot === slot) || !integerIn(n, 0, 5))) throw new Error('行装件数、套装或精炼不匹配')
     if (build.revelationId && !REVELATION_MAP.has(build.revelationId)) throw new Error('未知启示，不能自动替换')
     const notes = new Set<string>()
     if (!Array.isArray(build.revelationStudyLevels) || build.revelationStudyLevels.length !== 3 ||
-        !build.revelationStudyLevels.every(n => integerIn(n, 0, 5)) || (build.revelationResearch?.length ?? 0) > 4) {
+        !build.revelationStudyLevels.every(n => integerIn(n, 0, 5)) ||
+        (build.revelationResearch != null && (!Array.isArray(build.revelationResearch) || build.revelationResearch.length > 4))) {
       throw new Error('启示研读或附记缺失')
     }
     for (const note of build.revelationResearch ?? []) {
       if (!note) continue
-      if (notes.has(note.id) || !getRevelationResearchLevels(note.id).includes(note.level)) throw new Error('附记等级无效或重复')
+      if (!build.revelationId || notes.has(note.id) || !getRevelationResearchLevels(note.id).includes(note.level)) throw new Error('附记等级无效或重复')
       notes.add(note.id)
     }
     const gems = build.catalystIds ?? []
@@ -97,6 +104,22 @@ export function rotationReviewScore(result: TimelineResult) {
 
 export type RotationSummary = ReturnType<typeof rotationReviewScore>
 
+export function checkOpeningResources(team: TeamMemberBuild[], settings: RotationSettings) {
+  if (settings.startResources !== undefined && (settings.mode === 'repeatable' || !settings.startResources || Array.isArray(settings.startResources) ||
+      typeof settings.startResources !== 'object')) throw new Error('当前模式不支持此开场资源')
+  for (const [id, start] of Object.entries(settings.startResources ?? {})) {
+    const actor = CHARACTER_MAP.get(id)
+    if (!actor || !team.some(member => member.characterId === id) ||
+        !start || typeof start !== 'object' || Array.isArray(start)) throw new Error('初始资源配置无效')
+    const weapon = actor.weaponResource
+    const caps: Record<string, number> = { ultimate: actor.ultMax, reactor: REACTOR_MAX, primary: weapon?.max ?? 0,
+      secondary: weapon?.secondaryMax ?? 0, auxiliary: weapon?.auxiliaryMax ?? 0, reserve: weapon?.reserveMax ?? 0 }
+    if (Object.entries(start).some(([k, v]) => !Object.hasOwn(caps, k) || !Number.isFinite(v) || v < 0 || v > caps[k])) {
+      throw new Error('初始资源配置无效')
+    }
+  }
+}
+
 /**
  * The CLI and editor normally align switches for convenience. A certification must
  * reject any edit to the input and report the first difference, even if it scores better.
@@ -111,19 +134,7 @@ export function reviewRotation(input: ReviewInput, config: FormulaConfig) {
       (settings.stopAtKill != null && typeof settings.stopAtKill !== 'boolean') ||
       (settings.executionClock != null && settings.executionClock !== true)) throw new Error('缺少有效目标或计时条件')
   if (settings.stopAtKill && !enemy.maxHp) throw new Error('目标没有可用的击杀血量')
-  if (settings.startResources && (settings.mode === 'repeatable' || Array.isArray(settings.startResources) ||
-      typeof settings.startResources !== 'object')) throw new Error('当前模式不支持此开场资源')
-  for (const [id, start] of Object.entries(settings.startResources ?? {})) {
-    const actor = CHARACTER_MAP.get(id)
-    if (!actor || !team.some(member => member.characterId === id) ||
-        !start || typeof start !== 'object' || Array.isArray(start)) throw new Error('初始资源配置无效')
-    const weapon = actor.weaponResource
-    const caps: Record<string, number> = { ultimate: actor.ultMax, reactor: REACTOR_MAX, primary: weapon?.max ?? 0,
-      secondary: weapon?.secondaryMax ?? 0, auxiliary: weapon?.auxiliaryMax ?? 0, reserve: weapon?.reserveMax ?? 0 }
-    if (Object.entries(start).some(([k, v]) => !Object.hasOwn(caps, k) || !Number.isFinite(v) || v < 0 || v > caps[k])) {
-      throw new Error('初始资源配置无效')
-    }
-  }
+  checkOpeningResources(team, settings)
   const seen = new Set<string>()
   if (!Array.isArray(steps) || !steps.length || steps.length > 1000) throw new Error('动作数量不合法')
   for (const [i, step] of steps.entries()) {
@@ -142,7 +153,8 @@ export function reviewRotation(input: ReviewInput, config: FormulaConfig) {
   const changed = aligned.steps.findIndex((step, i) => step.startTick !== steps[i].startTick ||
     step.actionId !== steps[i].actionId || step.id !== steps[i].id || step.slot !== steps[i].slot)
   const ticks = Math.round(totalSeconds * 10)
-  if (settings.battleWindowTicks !== undefined && (settings.battleWindowTicks !== ticks || !settings.executionClock)) {
+  if (settings.battleWindowTicks !== undefined && (settings.battleWindowTicks !== ticks || ticks > 1800 ||
+      settings.mode !== 'single' || settings.stopAtKill || !settings.executionClock)) {
     throw new Error('输入时长、计时方式和固定战斗窗口不一致')
   }
   const end = visualEndTickForBattleDuration(steps, config, ticks, settings.executionClock === true)

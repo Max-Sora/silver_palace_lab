@@ -1,9 +1,10 @@
 import { ACTION_MAP, ACTIONS_BY_CHAR, CHARACTER_MAP } from './catalog'
 import { canScheduleCatalogAction, getCharacterCatalogComboGuides } from './characterCombos'
+import { checkOpeningResources, checkReviewTeam } from './rotationReview'
 import { configForRotation, replayRotation } from './rotationModes'
 import { computeTeamStats } from './stats'
 import { getAllowedForegroundActionsFromTimeline, getHudStateAtTick } from './timeline'
-import { alignCoaxialSwitches, buildVisualTimeline, calculationTickFromVisual, getEarliestVisualStart,
+import { alignCoaxialSwitches, buildVisualTimeline, getDetachPointTicks, calculationTickFromVisual, getEarliestVisualStart,
   visualTickFromCalculation } from './timelineTiming'
 import { byDamage, byEase, describeWindow, fixedWindow, type WindowPlan } from './windowMetrics'
 import type { ActionDef, CursorHudState, EnemyDef, FormulaConfig, RotationStartResources, RotationStep,
@@ -97,7 +98,10 @@ function pickProfile(i: number, random: () => number): Profile {
 export function searchBattleWindow(q: WindowRequest): WindowSearchReport {
   const started = performance.now()
   const { team, enemy, battleTicks: end, grid } = q
+  checkReviewTeam(team, q.config)
   const settings = fixedWindow(end, q.startResources)
+  checkOpeningResources(team, settings)
+  if (q.seed !== undefined && !Number.isSafeInteger(q.seed)) throw new Error('无效的种子')
   if (!Number.isInteger(q.budget) || q.budget < 1 || q.budget > 1_000_000) throw new Error('无效的重放次数预算')
   const tolerance = q.tolerance ?? 0.01
   if (!Number.isFinite(tolerance) || tolerance < 0 || tolerance > 1) throw new Error('常规轴容差必须在 0–100% 内')
@@ -142,6 +146,17 @@ export function searchBattleWindow(q: WindowRequest): WindowSearchReport {
     const key = inputKey(steps)
     const last = steps.at(-1)
     const id = last?.actionId ?? '-'
+    if (new Set(steps.map(s => s.id)).size !== steps.length ||
+        steps.some((s, i) => s.timeBasis !== 'display' || s.durationTicksOverride !== undefined ||
+          !s.id || typeof s.id !== 'string' || !Number.isInteger(s.slot) || s.slot < 0 || s.slot > 3 || s.startTick > 36000 ||
+          (s.detachAtRelease !== undefined && typeof s.detachAtRelease !== 'boolean') ||
+          (s.detachAtRelease && (!ACTION_MAP.has(s.actionId) || getDetachPointTicks(ACTION_MAP.get(s.actionId)!, config, s) == null)) ||
+          !Number.isInteger(s.startTick) || s.startTick < (steps[i - 1]?.startTick ?? 0) ||
+          ACTION_MAP.get(s.actionId)?.characterId !== team[s.slot]?.characterId || !ACTION_MAP.has(s.actionId))) {
+      issue = '角色、动作或时间精度无法表示'
+      return
+    }
+    if (last && steps.length > maxSteps) { issue = '超过步数上限'; return }
     const prior = live.get(key)
     if (prior) {
       report.cacheHits++
@@ -149,14 +164,6 @@ export function searchBattleWindow(q: WindowRequest): WindowSearchReport {
       return prior
     }
     if (limit()) return
-    if (new Set(steps.map(s => s.id)).size !== steps.length ||
-        steps.some((s, i) => s.timeBasis !== 'display' || s.durationTicksOverride != null ||
-          !Number.isInteger(s.startTick) || s.startTick < (steps[i - 1]?.startTick ?? 0) ||
-          ACTION_MAP.get(s.actionId)?.characterId !== team[s.slot]?.characterId || !ACTION_MAP.has(s.actionId))) {
-      issue = '角色、动作或时间精度无法表示'
-      return
-    }
-    if (last && steps.length > maxSteps) { issue = '超过步数上限'; return }
     const aligned = alignCoaxialSwitches(steps, config, first)
     if (inputKey(aligned.steps) !== key) {
       issue = '原动作需挪动或变更才能衔接'

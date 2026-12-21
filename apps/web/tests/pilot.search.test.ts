@@ -57,3 +57,15 @@ test('small finite grid reaches the exhaustive bound, and a partial grid never c
   const limited = searchBattleWindow({ ...options, grid: { ...grid, exhaustive: false } })
   expect(limited.best?.score.totalDamage).toEqual(exact.best?.score.totalDamage)
 })
+
+test('checks opening resources and structural errors even on a warm-start cache hit', () => {
+  const q = query()
+  const id = q.team[0].characterId!
+  expect(() => searchBattleWindow({ ...q, startResources: { [id]: { reactor: -1 } } })).toThrow(/资源/)
+  expect(() => searchBattleWindow({ ...q, startResources: { absent: { ultimate: 100 } } })).toThrow(/资源/)
+  const [a] = example().steps
+  const b = { ...a, id: 'b', startTick: 40 }
+  const result = searchBattleWindow({ ...q, warmStarts: [[a,b], [a,{ ...b, id: a.id }]], budget: 5 })
+  expect(result.rejectedSeeds).toHaveLength(1)
+  expect(result.rejectedSeeds[0]).toContain('无法表示')
+})
