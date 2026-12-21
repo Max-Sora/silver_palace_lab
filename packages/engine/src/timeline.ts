@@ -841,7 +841,7 @@ function simulateTimelinePass(
   const latestChannelBySlot = new Map<number, TimelineEventResult>()
   const slotCardEnds = new Map<number, number>()
   let lastForegroundEvent: TimelineEventResult | undefined
-  const warnings: Array<{ tick: number; stepId?: string; message: string }> = []
+  const warnings: TimelineResult['warnings'] = []
   const slotDamage: Record<number, number> = { 0: 0, 1: 0, 2: 0, 3: 0 }
 
   let directDamage = 0
