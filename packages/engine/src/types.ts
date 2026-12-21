@@ -469,6 +469,8 @@ export interface FormulaConfig {
   maxTeamCatalystPower?: number
   /** Record per-action inspection data for an interactive timeline replay. */
   captureActionDetails?: boolean
+  /** Optional evidence for equipment comparisons. No change to resource or hit processing. */
+  captureMotiveTriggers?: boolean
 }
 
 export type RotationMode = 'single' | 'repeatable' | 'cycle'
@@ -757,6 +759,7 @@ export interface TimelineResult {
   events: TimelineEventResult[]
   resonances: TimelineResonanceEvent[]
   buffSpans: TimelineBuffSpan[]
+  motiveTriggers?: Array<{ slot: number; tick: number; id: string; rule: string; count: number }>
   snapshots: CursorHudState[]
   warnings: Array<{ tick: number; stepId?: string; message: string }>
   enemyKill?: { maxHp: number; tick: number | null }

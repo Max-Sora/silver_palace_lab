@@ -697,7 +697,9 @@ function simulateTimelinePass(
     if (buff.effects.stunDmgBonus || buff.effects.statBonuses?.stunDmgBonus) pendingCheckpoints.add(buff.endTick)
   }
   const talentEffects = createCharacterTalentEffects(members, buffs, registerBuff)
-  const affixEffects = createReleaseAffixEffects(team, buffs, registerBuff)
+  const motiveTriggers: TimelineResult['motiveTriggers'] = formulaConfig.captureMotiveTriggers ? [] : undefined
+  const affixEffects = createReleaseAffixEffects(team, buffs, registerBuff, motiveTriggers &&
+    ((slot, tick, id, rule, count) => { motiveTriggers.push({ slot, tick, id, rule, count }) }))
   const constellationEffects = createConstellationEffects(team, buffs, registerBuff)
   const releaseEquipment = createReleaseEquipmentEffects(team, buffs, registerBuff, members)
   function onHealingApplied(slot: number, target: number, tick: number, restored = true, sourceStats?: StatMap) {
@@ -818,7 +820,11 @@ function simulateTimelinePass(
       }
     }
   }
-  const motiveBuffs = createMotiveBuffTracker(team, registerBuff, buffs)
+  const motiveBuffs = createMotiveBuffTracker(team, !motiveTriggers ? registerBuff : (buff, tick) => {
+    const id = team.find(m => m.slot === buff.sourceSlot)?.motiveId
+    if (id) motiveTriggers.push({ slot: buff.sourceSlot, tick, id, rule: buff.id, count: 1 })
+    registerBuff(buff, tick)
+  }, buffs)
   if (!replay?.cyclic) {
     for (const slot of members.keys()) affixEffects.trigger(slot, 0, 'battle')
   }
@@ -2323,6 +2329,7 @@ function simulateTimelinePass(
     events,
     resonances,
     buffSpans,
+    ...(motiveTriggers && { motiveTriggers: motiveTriggers.filter(x => x.tick <= lastEndTick) }),
     snapshots,
     warnings,
     initialCooldowns: replay?.carryover?.cooldowns,

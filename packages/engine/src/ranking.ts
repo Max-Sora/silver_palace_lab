@@ -172,6 +172,10 @@ export function rankLoadoutForSlot(params: {
   formulaConfig: FormulaConfig
   endTick?: number
   rotationSettings?: RotationSettings
+  /** Keep actual talents and the original book as the baseline. */
+  preserveInvestment?: boolean
+  /** New lab only. An individual copy is never promoted or filled in for the player. */
+  bookPool?: 'theory' | 'owned' | 'recorded'
   ownedMotives?: readonly OwnedMotiveItem[]
   ownedRevelations?: readonly OwnedRevelationItem[]
   warehouseResearchLevel?: number | null
@@ -179,7 +183,7 @@ export function rankLoadoutForSlot(params: {
 }): CharacterLoadoutRankingResult | null {
   const { slot, steps, enemy, formulaConfig, endTick, rotationSettings,
     ownedMotives, ownedRevelations, warehouseResearchLevel, suitInventory } = params
-  const team = params.team.map(withMaxUnlockedTalents)
+  const team = params.preserveInvestment ? params.team : params.team.map(withMaxUnlockedTalents)
   const member = team.find((m) => m.slot === slot)
   if (!member?.characterId) return null
   const ch = CHARACTER_MAP.get(member.characterId)
@@ -343,16 +347,17 @@ export function rankLoadoutForSlot(params: {
   }))
 
   const currentBook = REVELATION_MAP.get(member.revelationId ?? '')
-  const currentRarity = currentBook?.rarity ?? 5
+  const currentRarity = params.bookPool === 'theory' ? 5 : currentBook?.rarity ?? 5
   const ownedByRevelation = new Map<string, OwnedRevelationItem[]>()
   for (const item of ownedRevelations ?? []) {
-    const copy = resolveOwnedRevelationAtRarity(item, currentRarity, suitInventory?.mode ?? 'exact')
+    const copy = params.bookPool === 'owned' ? item :
+      resolveOwnedRevelationAtRarity(item, currentRarity, suitInventory?.mode ?? 'exact')
     if (!copy) continue
     const copies = ownedByRevelation.get(copy.revelationId) ?? []
     copies.push(copy)
     ownedByRevelation.set(copy.revelationId, copies)
   }
-  const revIds = REVELATIONS.flatMap(({ id }) => {
+  const revIds = params.bookPool === 'owned' ? [...ownedByRevelation.keys()] : REVELATIONS.flatMap(({ id }) => {
     const variant = getStandardRevelation(id, currentRarity)
     return variant ? [variant.id] : []
   })
@@ -363,13 +368,14 @@ export function rankLoadoutForSlot(params: {
     const isEquipped = currentBook?.id === r.id
     const copies = ownedByRevelation.get(r.id) ?? []
     const choices = copies.map(({ studyLevels, research }) => ({
-      studyLevels, research: warehouseResearchLevel !== undefined ? member.revelationResearch : research,
+      studyLevels, research: params.bookPool !== 'owned' && warehouseResearchLevel !== undefined ? member.revelationResearch : research,
     }))
     const current = { studyLevels: member.revelationStudyLevels, research: member.revelationResearch }
     const trials = (isEquipped || !choices.length ? [current, ...choices] : choices).map((spec) => {
       const isCurrent = isEquipped &&
         revelationResearchSignature(spec.research) === revelationResearchSignature(current.research) &&
-        (spec.studyLevels[0] ?? 0) === (current.studyLevels[0] ?? 0)
+        (spec.studyLevels[0] ?? 0) === (current.studyLevels[0] ?? 0) &&
+        (params.bookPool !== 'owned' || spec.studyLevels.every((level, i) => level === current.studyLevels[i]))
       const evaluation = isCurrent ? baseline : score(replaceSlot(team, slot, {
         revelationId: r.id, revelationStudyLevels: spec.studyLevels,
         revelationResearch: spec.research,
@@ -447,7 +453,7 @@ export function rankLoadoutForSlot(params: {
   const suit = suitRaw.find(canRecommend)
   const currentResearch = revelationResearchSignature(member.revelationResearch)
   const revelation = revRaw.filter(({ stockIssue }) => !stockIssue).map((candidate) => {
-    if (revelationResearchSignature(candidate.research) === currentResearch) return candidate
+    if (params.bookPool === 'owned' || revelationResearchSignature(candidate.research) === currentResearch) return candidate
     const evaluation = score(replaceSlot(team, slot, {
       revelationId: candidate.id, revelationStudyLevels: candidate.studyLevels, revelationResearch: member.revelationResearch,
     }))
@@ -455,8 +461,9 @@ export function rankLoadoutForSlot(params: {
   }).sort(compare).find(canRecommend)
   const revelationPatch = revelation && {
     revelationId: revelation.id, revelationStudyLevels: revelation.studyLevels,
+    ...(params.bookPool === 'owned' && { revelationResearch: revelation.research }),
   }
-  const research = researchCandidates.find((candidate) => !candidate.isCurrent &&
+  const research = params.bookPool === 'owned' ? undefined : researchCandidates.find((candidate) => !candidate.isCurrent &&
     (warehouseResearchLevel === undefined || (warehouseResearchLevel !== null && candidate.level <= warehouseResearchLevel)) &&
     canRecommend(candidate))
   const choices = [{ gear: current, score: baseline }]

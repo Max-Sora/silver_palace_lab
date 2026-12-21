@@ -8,6 +8,7 @@ import type { ActionDef, CombatAffixRule, ElementType, StatMap, TeamMemberBuild 
 
 export function createReleaseAffixEffects(
   team: TeamMemberBuild[], buffs: readonly RuntimeBuff[], register: (buff: RuntimeBuff, tick: number) => void,
+  onTrigger?: (slot: number, tick: number, id: string, rule: string, count: number) => void,
 ) {
   const reactorRules = new Map(team.map(({ slot, characterId }) =>
     [slot, RELEASE_SKILL_REACTOR_AFFIXES[characterId ?? ''] ?? []]))
@@ -56,6 +57,8 @@ export function createReleaseAffixEffects(
     for (const source of sources.get(slot) ?? []) {
       for (const rule of source.rules) {
         if (rule.event !== event || !matches(rule, action, hitIndex, element)) continue
+        // Count an event once before it is distributed to teammates, even when it refreshes an existing span.
+        if (onTrigger && source.id.startsWith('motive_')) onTrigger(slot, tick, source.id.slice(7), String(rule.id), count)
         const targets: Array<number | 'team'> = rule.scope === 'allies'
           ? [...sources.keys()].filter((target) => target !== slot) : [rule.scope === 'team' || rule.scope === 'target' ? 'team' : slot]
         for (const target of targets) {
