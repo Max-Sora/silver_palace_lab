@@ -162,6 +162,8 @@ export interface TimelineCarryover {
 }
 
 interface TimelineReplayOptions {
+  /** Only for a single bounded trial. The action itself may finish after this tick. */
+  battleWindowTicks?: number
   teamStats?: ReturnType<typeof computeTeamStats>
   cyclic?: boolean
   startInStun?: boolean
@@ -991,7 +993,8 @@ function simulateTimelinePass(
   }
 
   const applyEnemyStun = (slot: number, gain: number, stunStartTick: number) => {
-    if (enemyStunStartTick >= 0 || gain <= 0) return 0
+    if (enemyStunStartTick >= 0 || gain <= 0 ||
+        (replay?.battleWindowTicks !== undefined && stunStartTick > replay.battleWindowTicks)) return 0
     const previousStun = enemyStun
     enemyStun = addStunGain(enemyStun, gain, enemy.maxStun)
     if (enemyStun >= enemy.maxStun) {
@@ -1338,6 +1341,10 @@ function simulateTimelinePass(
 
     const visualSpan = visualTimeline?.spans.get(step.id)
     const startTick = calculationTick(Math.max(0, Math.round(step.startTick)))
+    if (replay?.battleWindowTicks !== undefined && startTick >= replay.battleWindowTicks) {
+      warnings.push({ tick: startTick, stepId: step.id, message: '动作起手不在固定战斗窗口内' })
+      break
+    }
     recordCheckpointsThrough(startTick, step.startTick)
     advanceWithResources(startTick)
 
@@ -2188,8 +2195,15 @@ function simulateTimelinePass(
     }
     warnings.sort((a, b) => a.tick - b.tick)
   }
+  // Settle the original hit queue (including simultaneous and off-field hits). Do not shorten
+  // actions: scaling their duration or truncating the input would change hit spacing and costs.
+  const budget = replay?.battleWindowTicks
+  if (budget !== undefined && lastEndTick > budget) {
+    lastEndTick = budget
+    pendingCheckpoints.add(budget)
+  }
   recordCheckpointsThrough(lastEndTick)
-  const minimumCalculationEndTick = calculationTick(minimumEndTick)
+  const minimumCalculationEndTick = budget ?? calculationTick(minimumEndTick)
   if (minimumCalculationEndTick > lastEndTick) {
     lastEndTick = minimumCalculationEndTick
     recordCheckpointsThrough(lastEndTick)
@@ -2290,7 +2304,8 @@ function simulateTimelinePass(
       executionKillReductionTicks: Math.round(enemy.executionKillReductionSec! * 10),
     }),
     ...(visualTimeline && {
-      visualTotalTicks: Math.max(visualTickFromCalculation(lastEndTick, visualTimeline.intervals),
+      visualTotalTicks: budget !== undefined ? visualTickFromCalculation(budget, visualTimeline.intervals)
+        : Math.max(visualTickFromCalculation(lastEndTick, visualTimeline.intervals),
         ...Array.from(visualTimeline.spans.values(), (span) => span.endTick)),
       timeStopIntervals: visualTimeline.intervals,
     }),

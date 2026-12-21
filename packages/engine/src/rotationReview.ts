@@ -142,6 +142,9 @@ export function reviewRotation(input: ReviewInput, config: FormulaConfig) {
   const changed = aligned.steps.findIndex((step, i) => step.startTick !== steps[i].startTick ||
     step.actionId !== steps[i].actionId || step.id !== steps[i].id || step.slot !== steps[i].slot)
   const ticks = Math.round(totalSeconds * 10)
+  if (settings.battleWindowTicks !== undefined && (settings.battleWindowTicks !== ticks || !settings.executionClock)) {
+    throw new Error('输入时长、计时方式和固定战斗窗口不一致')
+  }
   const end = visualEndTickForBattleDuration(steps, config, ticks, settings.executionClock === true)
   const timeline = replayRotation(team, steps, enemy, config, end, settings)
   const warning = timeline.warnings[0]

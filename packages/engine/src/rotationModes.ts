@@ -147,6 +147,13 @@ export function replayRotation(
   const effectiveConfig = configForRotation(config, settings)
   const killHp = settings.stopAtKill ? getFiniteEnemyHp(enemy) : undefined
   const clip = (timeline: TimelineResult) => killHp === undefined ? timeline : clipTimelineToEnemyKill(timeline, killHp)
+  if (settings.battleWindowTicks !== undefined) {
+    const ticks = settings.battleWindowTicks
+    if (settings.mode !== 'single' || settings.stopAtKill || !Number.isInteger(ticks) || ticks < 1 || ticks > 1800) {
+      throw new Error('固定战斗窗口仅支持 1–1800 战斗刻的单轮，不能同时启用击杀截止或循环')
+    }
+    return simulateTimeline(team, steps, enemy, effectiveConfig, 0, false, { teamStats, battleWindowTicks: ticks })
+  }
   if (settings.mode === 'single') return clip(simulateTimeline(team, steps, enemy, effectiveConfig, endTick, false, { teamStats }))
   if (settings.mode === 'repeatable' && killHp === undefined) {
     return replayRepeatableRound(team, steps, enemy, effectiveConfig, endTick, teamStats, options?.stopOnOpeningWarning, options?.carryStamina)

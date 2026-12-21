@@ -478,6 +478,8 @@ export type RotationResourceState = Array<Record<RotationResource, number>>
 
 export interface RotationSettings {
   mode: RotationMode
+  /** Optional one-round budget in battle ticks. Inputs before the cutoff, hits through the cutoff. */
+  battleWindowTicks?: number
   startResources?: RotationStartResources
   stopAtKill?: boolean
   /** Saved share durations use the battle clock after execution pauses. */
