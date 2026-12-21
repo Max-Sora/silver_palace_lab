@@ -13,6 +13,7 @@
     "test:pilot": "vitest run apps/web/tests/pilot",
     "test:plaza": "vitest run apps/web/tests/plaza.test.ts",
     "build": "npm --workspace @sp-lab/engine run build && npm --workspace @sp-lab/web run build && npm run build:rotation-cli",
+    "build:pilot-example": "esbuild scripts/pilot-example.ts --bundle --platform=node --format=cjs --target=node20 --outfile=dist/pilot-example.cjs",
     "build:review-feed": "esbuild scripts/review-feed.ts --bundle --platform=node --format=cjs --target=node20 --outfile=dist/review-feed.cjs",
     "build:rotation-batch": "esbuild scripts/rotation-batch.ts --bundle --platform=node --format=cjs --target=node20 --outfile=dist/rotation-batch.cjs",
     "build:rotation-cli": "esbuild scripts/rotation-cli.ts --bundle --platform=node --format=cjs --target=node20 --outfile=apps/web/dist/skills/silver-palace-rotation/rotation-cli.cjs",
