@@ -2204,6 +2204,15 @@ function simulateTimelinePass(
   // Settle the original hit queue (including simultaneous and off-field hits). Do not shorten
   // actions: scaling their duration or truncating the input would change hit spacing and costs.
   const budget = replay?.battleWindowTicks
+  // These shortened variants commit to a particular next input. They are valid prefixes,
+  // but cannot stand in for their full-length counterparts when idling to a later cutoff.
+  // A follow-up exactly at the boundary is outside the input window.
+  const terminal = events.at(-1)
+  if (budget !== undefined && terminal && terminal.endTick < budget && !warnings.length) {
+    const message = terminal.actionId === ALF_SLIDE_SWITCH ? alfSlideSwitchWarning(budget - terminal.startTick, true)
+      : isCynthiaContinuation(terminal.actionId) ? '跃击续接须在动作结束时接高亮或空中强化跃击' : undefined
+    if (message) warnings.push({ tick: terminal.startTick, stepId: terminal.stepId, message, requiredFollowUp: true })
+  }
   if (budget !== undefined && lastEndTick > budget) {
     lastEndTick = budget
     pendingCheckpoints.add(budget)

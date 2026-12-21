@@ -174,7 +174,8 @@ export function searchBattleWindow(q: WindowRequest): WindowSearchReport {
     const t = replayRotation(team, steps, enemy, config, 0, settings, undefined, { teamStats })
     const tick = t.events.at(-1)?.startTick ?? t.warnings[0]?.tick ?? 0
     note('simulated', id, tick)
-    if (t.warnings.length || t.events.length !== steps.length || t.totalTicks !== end) {
+    const pending = t.warnings.length === 1 && t.warnings[0].requiredFollowUp
+    if ((t.warnings.length && !pending) || t.events.length !== steps.length || t.totalTicks !== end) {
       issue = t.warnings[0]?.message ?? '动作数或计时不符'
       note(refusal(issue), id, t.warnings[0]?.tick ?? tick)
       return
@@ -184,6 +185,10 @@ export function searchBattleWindow(q: WindowRequest): WindowSearchReport {
     if (live.size >= 48) live.delete(live.keys().next().value!)
     live.set(key, node)
     if (!steps.length) return node
+    if (pending) {
+      note('blocked', id, tick)
+      return node // expandable, never eligible as a finished rotation
+    }
     report.legal++
     note('legal', id, tick)
     if (seen.has(key)) { note('duplicate', id, tick); return node }
@@ -348,6 +353,7 @@ export function searchBattleWindow(q: WindowRequest): WindowSearchReport {
     }
     const node = evaluate(seed)
     if (!node) report.rejectedSeeds.push(issue)
+    else if (node.timeline.warnings.length) report.rejectedSeeds.push(node.timeline.warnings[0].message)
     else attractors.push({ steps: node.steps, score: node.score })
   }
 

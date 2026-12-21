@@ -761,7 +761,7 @@ export interface TimelineResult {
   buffSpans: TimelineBuffSpan[]
   motiveTriggers?: Array<{ slot: number; tick: number; id: string; rule: string; count: number }>
   snapshots: CursorHudState[]
-  warnings: Array<{ tick: number; stepId?: string; message: string }>
+  warnings: Array<{ tick: number; stepId?: string; message: string; requiredFollowUp?: true }>
   enemyKill?: { maxHp: number; tick: number | null }
   executionKillReductionTicks?: number
   initialCooldowns?: Array<Partial<Record<SkillType, number>>>

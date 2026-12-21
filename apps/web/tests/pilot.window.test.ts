@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { ACTIONS_BY_CHAR, ENEMY_MAP, calculationTickFromVisual, replayRotation, reviewRotation,
+import { ACTIONS_BY_CHAR, ENEMY_MAP, calculationTickFromVisual, replayRotation, reviewRotation, searchBattleWindow,
   visualEndTickForBattleDuration } from '@sp-lab/engine'
 import { config, example } from './pilot.fixture'
 
@@ -55,6 +55,39 @@ describe('battle-clock cutoff', () => {
     }
     expect(() => replayRotation(team, steps, enemy, config, 0, { mode: 'repeatable', battleWindowTicks: 100 })).toThrow()
     expect(() => replayRotation(team, steps, enemy, config, 0, { mode: 'single', stopAtKill: true, battleWindowTicks: 100 })).toThrow()
+  })
+
+  test('requires the slide handoff before idling but still expands that prefix', () => {
+    const input = example()
+    Object.assign(input.team[0], { characterId: '1004', motiveId: null })
+    const slide = '1004_10044001_switch_SelfSkill'
+    input.steps[0].actionId = slide
+    const fixed = (ticks: number) => reviewRotation({ ...input, totalSeconds: ticks / 10,
+      rotationSettings: { ...input.rotationSettings, battleWindowTicks: ticks } }, config)
+    expect(fixed(3).summary?.totalDamage).toBeGreaterThan(0)
+    for (const ticks of [4, 5, 100]) {
+      expect(fixed(ticks).issue).toMatchObject({ step: 1, message: expect.stringContaining('须衔接队友') })
+      expect(fixed(ticks).summary).toBeNull()
+    }
+    const a1 = ACTIONS_BY_CHAR.get(input.team[1].characterId!)!.find(a => a.shortName === 'A1')!.id
+    const result = searchBattleWindow({ team: input.team, enemy: ENEMY_MAP.get(input.enemyId)!, config,
+      locked: input.steps, warmStarts: [input.steps], battleTicks: 10, budget: 20, maxSteps: 2,
+      grid: { actions: [a1], waits: [0, 1, 2], exhaustive: true } })
+    expect(result.rejectedSeeds[0]).toMatch(/须衔接队友/)
+    expect(result.top.map(p => p.steps.at(-1)?.startTick).sort()).toEqual([3, 4])
+    for (const p of result.top) expect(p.steps.map(s => s.slot)).toEqual([0, 1])
+    input.steps.push({ ...input.steps[0], slot: 1, id: 'late', actionId: a1, startTick: 5 })
+    expect(fixed(10).issue?.message).toContain('已错过')
+  })
+
+  test('a leap shortened for another leap cannot be scored as a natural landing', () => {
+    const input = example()
+    Object.assign(input.team[0], { characterId: '1505', motiveId: null })
+    input.rotationSettings.battleWindowTicks = 100
+    input.steps[0].actionId = '1505_15052010_continue_SelfSkill'
+    expect(reviewRotation(input, config).issue?.message).toContain('跃击续接')
+    input.steps.push({ ...input.steps[0], id: 'land', startTick: 16, actionId: '1505_15052010_highlight_SelfSkill' })
+    expect(reviewRotation(input, config).issue).toBeUndefined()
   })
 
   test('does not use visual ticks as the battle cutoff', () => {
