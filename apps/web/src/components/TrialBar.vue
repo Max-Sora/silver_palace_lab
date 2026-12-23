@@ -1,14 +1,33 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { CHARACTER_MAP } from '@sp-lab/engine'
 import { useLabStore } from '../composables/useLabStore'
 import CopyShareCode from './CopyShareCode.vue'
 
 const store = useLabStore()
 const { trial, activePage, team, fixedInput, planTitle, planNote, timelineResult } = store
-const share = computed(() => fixedInput.value && {
-  ...fixedInput.value, title: planTitle.value || '固定窗试算', description: planNote.value, authorName: '',
+const driver = computed(() => team.value.find(m => m.characterId === store.preferredDriver.value)?.characterId || undefined)
+const share = computed(() => {
+  const input = fixedInput.value ?? (driver.value && store.rotationSettings.value.mode === 'repeatable' ? {
+    team: team.value, steps: store.steps.value, rotationSettings: store.rotationSettings.value,
+    totalSeconds: timelineResult.value.totalSeconds, enemyId: store.enemyId.value,
+  } : null)
+  return input && { ...input, presetDriver: driver.value, title: planTitle.value || '排轴试算', description: planNote.value, authorName: '' }
 })
+const saving=ref(false)
+const saveError=ref('')
+async function keepTrial() {
+  if (!trial.value || saving.value) return
+  const before = trial.value
+  const target = activePage.value==='timeline' ? 'timeline' : 'build'
+  saving.value = true
+  saveError.value = ''
+  try {
+    const copy = await store.saveCurrentPlan(planTitle.value,planNote.value,true)
+    if (trial.value===before) store.loadSavedPlan(copy,target)
+  } catch(e) { saveError.value=e instanceof Error?e.message:'保存失败' }
+  finally { saving.value=false }
+}
 const opening = computed(() => {
   const resources = fixedInput.value?.rotationSettings.startResources
   if (!resources) return '原生开场'
@@ -20,13 +39,15 @@ const opening = computed(() => {
 </script>
 
 <template>
-  <aside v-if="trial || share" class="trial-bar" aria-label="工作区试算">
+  <aside class="trial-bar" aria-label="工作区试算">
     <div class="context">
-      <strong>{{ trial ? '试用中' : '本机试算' }}</strong>
+      <button class="btn btn-sm" @click="activePage = 'teams'">预设配队与轴</button>
+      <span v-if="driver">主控 · {{ CHARACTER_MAP.get(driver)?.name }}</span>
+      <strong v-if="trial || share">{{ trial ? '试用中' : '本机试算' }}</strong>
       <span v-if="trial">{{ trial.source }}</span>
       <span v-if="share">{{ share.totalSeconds }} 秒 · {{ opening }}</span>
       <span v-if="timelineResult.warnings.length" class="warning">有 {{ timelineResult.warnings.length }} 处待修正</span>
-      <b v-else>{{ timelineResult.dps.toLocaleString() }} DPS</b>
+      <b v-else-if="trial || share">{{ timelineResult.dps.toLocaleString() }} DPS</b>
     </div>
     <div class="tools">
       <button v-if="store.jointUndo.value" type="button" class="btn btn-sm" @click="store.undo()">撤销试用</button>
@@ -35,6 +56,8 @@ const opening = computed(() => {
         {{ activePage === 'build' ? '查看排轴' : '调整配装' }}
       </button>
       <CopyShareCode v-if="share" :item="share" author="" :disabled="!!timelineResult.warnings.length" />
+      <span v-if="saveError" role="alert">{{ saveError }}</span>
+      <button v-if="trial" class="btn btn-sm btn-primary" :disabled="saving||!!timelineResult.warnings.length" @click="keepTrial">保存并编辑副本</button>
       <button v-if="trial" type="button" class="btn btn-sm" title="退出试用并恢复原来的草稿与撤销记录"
         @click="store.endTrial('teams')">返回榜单并恢复草稿</button>
     </div>

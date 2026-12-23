@@ -34,7 +34,7 @@ let version = 0
 
 const q = computed<WindowGearInput>(() => {
   const field = measureInputs(store.timelineResult.value).field
-  const preferred = store.team.value.findIndex(b => b.characterId === store.trial.value?.driver)
+  const preferred = store.team.value.findIndex(b => b.characterId === store.preferredDriver.value)
   const driverSlot = field[preferred] === Math.max(...field) ? preferred : field.indexOf(Math.max(...field))
   return {
     input: store.fixedInput.value!, slot: props.slot, config: store.formulaConfig.value, driverSlot,

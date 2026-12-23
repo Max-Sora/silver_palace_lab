@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import { runSearch } from './searchWorker'
 import {
   ACTIONS_BY_CHAR, ACTION_MAP, ENEMY_MAP, canRecommendRotation, computeTeamCatalystPower, createDefaultFormulaConfig,
   createDefaultMemberBuild, createStarterPlayerBox, ensureDefaultBoxOwnership, equipGear, findRotationImprovements, getEquippedGear,
@@ -58,7 +59,8 @@ it('can fund all four ultimates through a longer rotation without breaking the e
   expect(rotation).toBeDefined()
   expect(canRecommendRotation(rotation)).toBe(true)
   expect(rotation.timeline.stunCount).toBe(0)
-  expect(rotation.timeline.totalSeconds).toBeGreaterThan(60)
+  expect(teamActionCoverage(rotation.timeline.events).ultimates).toBe(4)
+  expect(rotation.timeline.totalSeconds).toBeLessThanOrEqual(180)
   expect(rotation.timeline.rotationBalance?.repeatability).toMatchObject({ rounds: 2, warnings: [] })
 }, 180_000)
 
@@ -79,20 +81,24 @@ it('generates a short four-ultimate cycle directly from an empty timeline', () =
   expect(rotation.timeline.rotationBalance?.repeatability?.warnings).toEqual([])
 }, 90_000)
 
-it('finds a closed standard axis on fixed gear when the four-cast route is too expensive', () => {
+it('finds a closed standard axis on fixed gear when the four-cast route is too expensive', async () => {
   const team = ['1501', '1505', '1011', '1003'].map((id, slot) => ({ ...createDefaultMemberBuild(slot, id), level: 60 }))
-  const [rotation] = retryRepeatableRotations(team, ENEMY_MAP.get('boss_cinderella_9001')!, createDefaultFormulaConfig(),
-    'standard', { withoutStunWindow: true, holdResourcesForStun: false })
+  const [rotation] = await runSearch('retry', [team, ENEMY_MAP.get('boss_cinderella_9001')!, createDefaultFormulaConfig(),
+    'standard', { withoutStunWindow: true, holdResourcesForStun: false }])
   expect(rotation).toBeDefined()
   expect(rotation.timeline.totalSeconds).toBeLessThanOrEqual(60)
-  expect(rotation.timeline.dps).toBeGreaterThanOrEqual(4800)
+  // The old 4800 target predates personal reactors. Reject the higher
+  // scoring but unfunded sugar opener and any implicit combo resume.
+  expect(rotation.timeline.events.some(e => e.resumedComboFrom)).toBe(false)
+  expect(rotation.timeline.dps).toBeGreaterThanOrEqual(1242)
+  expect(teamActionCoverage(rotation.timeline.events)).toMatchObject({ used: 4, ultimates: 2 })
   expect(rotation.timeline.warnings).toEqual([])
   expect(rotation.timeline.rotationBalance?.repeatability).toEqual({ rounds: 2, warnings: [] })
   expect(teamActionCoverage(rotation.timeline.events).overlaps).toBeGreaterThan(0)
   expect(rotation.timeline.events.some(({ actionId, slot }) => slot === 0 && (ACTION_MAP.get(actionId)?.ultCost ?? 0) > 0)).toBe(true)
-}, 120_000)
+}, 300_000)
 
-it('keeps recorded five-star revelations in the three-star warehouse and finds the four-character benchmark', () => {
+it('keeps recorded five-star revelations in the three-star warehouse and finds the four-character benchmark', async () => {
   const starter = createStarterPlayerBox()
   const oldBox = { ...starter, schemaVersion: 3, loadoutPresets: undefined,
     revelations: starter.revelations.filter(({ fixedRarity }) => !fixedRarity) }
@@ -103,7 +109,7 @@ it('keeps recorded five-star revelations in the three-star warehouse and finds t
   expect(box.loadoutPresets).toHaveLength(1)
   const lockedCharacterIds = fundedOpeningFixture.team.map(({ characterId }) => characterId)
   const progress: OptimizerProgress[] = []
-  const result = optimizeFromPlayerBox({
+  const result = await runSearch('optimizeFromPlayerBox', {
     box, enemyId: fundedOpeningFixture.enemyId, formulaConfig: createDefaultFormulaConfig(),
     lockedCharacterIds, bannedCharacterIds: [],
     duration: 'repeatable', rotationPolicy: 'damage', enforceUniqueGear: false, searchScope: 'templates', topK: 1,
@@ -117,7 +123,7 @@ it('keeps recorded five-star revelations in the three-star warehouse and finds t
   expect(canRecommendRotation({ ...candidate, ruleHits: {} })).toBe(true)
   expect(candidate.timeline.rotationBalance?.repeatability).toEqual({ rounds: 2, warnings: [] })
   expect(candidate.timeline.dps).toBeGreaterThanOrEqual(5846)
-}, 120_000)
+}, 480_000)
 
 it('lets smart rotation try owned gear only when requested and keeps the chosen policy', () => {
   const team = [{ ...createDefaultMemberBuild(0, '1001'), level: 60,

@@ -2,6 +2,7 @@ import type { ElementType, RotationSettings, RotationStep, TeamMemberBuild } fro
 import retiredSeedIds from '../../../plaza-seeds/retired.json'
 
 export interface PlazaRotationItem {
+  presetDriver?: string
   id: string
   title: string
   description: string

@@ -9,7 +9,7 @@ const shortToken = /^[A-Za-z0-9_-]{24}$/
 const shareEndpoint = '/api/rotation-shares'
 const toyShareEndpoint = 'https://amicbeam.fun/silver-palace/rotation-shares'
 export type Snapshot = Pick<PlazaRotationItem,
-  'title' | 'description' | 'authorName' | 'enemyId' | 'team' | 'steps' | 'rotationSettings' | 'totalSeconds'>
+  'title' | 'description' | 'authorName' | 'enemyId' | 'team' | 'steps' | 'rotationSettings' | 'totalSeconds' | 'presetDriver'>
 type RotationData = Omit<Snapshot, 'title' | 'description' | 'authorName' | 'steps'> & {
   steps: Omit<Snapshot['steps'][number], 'id' | 'matchedRuleId' | 'matchedRuleLabel' | 'comboId'>[]
 }
@@ -54,6 +54,7 @@ function validate(snapshot: Snapshot) {
         !Number.isFinite(m.level) || !Number.isFinite(m.constellation) || !m.skillLevels ||
         !Array.isArray(m.revelationStudyLevels) ||
         [m.gearIds, m.catalystIds, m.talentNodeIds, m.revelationResearch].some(v => v != null && !Array.isArray(v))) ||
+      (snapshot.presetDriver !== undefined && !team.some(m => m.characterId === snapshot.presetDriver)) ||
       !Array.isArray(steps) || !steps.length || steps.length > 1000 ||
       steps.some(s => !Number.isInteger(s.slot) || !team[s.slot]?.characterId || typeof s.id !== 'string' ||
         !ACTION_MAP.has(s.actionId) || !validTick(s.startTick) ||
@@ -70,7 +71,7 @@ function validate(snapshot: Snapshot) {
 
 export async function encodeShareCode(item: Omit<Snapshot, 'authorName'>, authorName: string): Promise<string> {
   const { title, description, enemyId, team, steps, rotationSettings, totalSeconds } = item
-  const snapshot: Snapshot = { title, description, authorName, enemyId, team, steps, rotationSettings, totalSeconds }
+  const snapshot: Snapshot = { presetDriver: item.presetDriver, title, description, authorName, enemyId, team, steps, rotationSettings, totalSeconds }
   validate(snapshot)
   const blob = new Blob([JSON.stringify(snapshot)])
   if (blob.size > limit) throw new Error('排轴过长，请精简后再分享。')
@@ -178,7 +179,7 @@ export function replaySnapshot(snapshot: Snapshot, config: FormulaConfig): Plaza
   const { title, description, authorName, enemyId, team, rotationSettings, totalSeconds } = snapshot
   const enemy = ENEMY_MAP.get(enemyId)
   if (!enemy) throw new Error('当前版本没有该敌对目标。')
-  const exact = rotationSettings?.battleWindowTicks
+  const exact = rotationSettings && (rotationSettings.battleWindowTicks || snapshot.presetDriver && rotationSettings.mode === 'repeatable')
     ? reviewRotation({ ...snapshot, rotationSettings }, config) : undefined
   if (exact?.issue) throw new Error((exact.issue.step ? `第 ${exact.issue.step} 步 · ` : '') + exact.issue.message)
   const { steps, delay } = exact ? { steps: snapshot.steps, delay: 0 }
@@ -188,8 +189,8 @@ export function replaySnapshot(snapshot: Snapshot, config: FormulaConfig): Plaza
   const sim = exact?.timeline ?? replayRotation(team, steps, enemy, config, endTick, rotationSettings)
   const { goldCost, maxConstellation } = computeTeamInvestmentCost(team)
   return {
-    id: 'share_preview', title, description, authorName, enemyId, enemyName: enemy.name, team, steps,
-    rotationSettings: sim.timeStopIntervals?.some(({ execution }) => execution)
+    id: 'share_preview', presetDriver: snapshot.presetDriver, title, description, authorName, enemyId, enemyName: enemy.name, team, steps,
+    rotationSettings: exact ? rotationSettings : sim.timeStopIntervals?.some(({ execution }) => execution)
       ? { mode: 'single', ...rotationSettings, executionClock: true } : rotationSettings,
     tags: [], publishedAt: '', charIds: team.flatMap(m => m.characterId ? [m.characterId] : []),
     elements: sim.distinctElements, goldCost, maxConstellation, dps: sim.dps, totalDamage: sim.totalDamage,

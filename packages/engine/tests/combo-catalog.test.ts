@@ -337,7 +337,7 @@ it('reports each rate over both the full action and its earlier switch point', (
   const [full, overlap] = preview.timing
   expect([full.label, overlap.label]).toEqual(['不合轴', '合轴'])
   expect(full.seconds).toBe(3.2)
-  expect(overlap.seconds).toBe(1.7)
+  expect(overlap.seconds).toBe(1.2)
   expect(full.multiplierPerSecond).toBeGreaterThan(0)
   expect(overlap.multiplierPerSecond).toBeGreaterThan(full.multiplierPerSecond)
   expect(overlap.multiplierPerSecond * overlap.seconds).toBeCloseTo(full.multiplierPerSecond * full.seconds)

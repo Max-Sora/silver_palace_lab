@@ -144,7 +144,9 @@ it('pauses natural stamina recovery after depletion and resumes on a positive re
     expect(getHudStateAtTick(result, 19)?.teamStamina).toBe(0)
     expect(getHudStateAtTick(result, 20)?.teamStamina).toBe(0)
     expect(getHudStateAtTick(result, 45)?.teamStamina).toBe(25)
-    expect(result.warnings.find(({ stepId }) => stepId === gate.id)?.message).toContain('耐力')
+    expect(result.warnings).toEqual([])
+    const early = simulateTimeline(team, [drain, { ...gate, startTick: 44 }], target, config, 55)
+    expect(early.warnings.find(({ stepId }) => stepId === gate.id)?.message).toContain('耐力')
     const refund = { id: 'refund', slot: 0, startTick: 10, actionId: '1003_perfect_dodge' }
     const refunded = simulateTimeline(team, [drain, refund], target, config, 20)
     expect(getHudStateAtTick(refunded, 11)?.teamStamina).toBe(51)

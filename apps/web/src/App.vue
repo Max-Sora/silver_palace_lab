@@ -59,7 +59,8 @@ function loadPage(page: NavPage) {
       return loadWithProgress(async () => {
         if (page === 'optimizer') return (await getPageModule(page)).default
         const [view, { useLabStore }] = await Promise.all([getPageModule(page), loadWorkspace()])
-        void useLabStore().initFromIndexedDb()
+        const ready = useLabStore().initFromIndexedDb()
+        if (page === 'teams') await ready
         pagePrefetch.schedule()
         return view.default
       }, (completed, total) => {

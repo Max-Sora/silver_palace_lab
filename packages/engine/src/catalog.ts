@@ -496,15 +496,9 @@ export function createDefaultMemberBuild(slot: number, characterId: string | nul
 
 /** Default starter team: 侦探、厄什栗、库拉蒂、红蔷薇。 */
 export function createDefaultTeam(): TeamMemberBuild[] {
-  const m0 = createDefaultMemberBuild(0, '1001')
-  m0.catalystIds = ['21501001'] // 沥青铀 (+6% 伤害)
-  const m1 = createDefaultMemberBuild(1, '1501')
-  m1.catalystIds = ['21501009'] // 火山灰 (燃烧回液滴)
-  const m2 = createDefaultMemberBuild(2, '1502')
-  m2.catalystIds = ['21501007'] // 冷却水 (奇袭返还25%液滴)
-  const m3 = createDefaultMemberBuild(3, '1504')
-  m3.catalystIds = ['21501012'] // 铅 (谐振积累+24%)
-  return [m0, m1, m2, m3]
+  // Retired catalyst IDs no longer resolve. Start unequipped, just like
+  // createDefaultMemberBuild, rather than silently assigning unrelated effects.
+  return ['1001', '1501', '1502', '1504'].map((id, slot) => createDefaultMemberBuild(slot, id))
 }
 
 export function getDefaultEnemy(): EnemyDef {

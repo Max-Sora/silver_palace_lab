@@ -33,7 +33,7 @@ export interface TeamPage {
 }
 export interface TeamFile { rules: string; input: ReviewInput; summary: RotationSummary; key: string; driver: number }
 
-function canonical(value: unknown): string {
+export function canonical(value: unknown): string {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']'
   if (value && typeof value === 'object') {
     const fields = Object.entries(value).filter(([, v]) => v !== undefined).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)

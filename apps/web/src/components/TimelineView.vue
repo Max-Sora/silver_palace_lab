@@ -46,6 +46,18 @@ const RotationStatisticsDialog = defineAsyncComponent(() => import('./RotationSt
 const ActionCalculationDialog = defineAsyncComponent(() => import('./ActionCalculationDialog.vue'))
 
 const store = useLabStore()
+const activeIndex = computed(() => store.steps.value.findIndex(s=>s.id===store.selectedStepId.value))
+const activeAction = computed(() => store.steps.value[activeIndex.value])
+const nextSwitchIndex = computed(() => {
+  const steps = store.steps.value
+  const from = Math.max(0,activeIndex.value)
+  return steps.findIndex((s,i)=>i>from && s.slot!==steps[from].slot)
+})
+const nextUltIndex = computed(() => store.steps.value.findIndex((s,i)=>i>activeIndex.value && ACTION_MAP.get(s.actionId)?.skillType==='Ultimate'))
+function stepTo(i:number) {
+  const s=store.steps.value[i]
+  if (s) selectWarningAction(s.id,s.startTick)
+}
 const defenseLossPct = computed(() => Math.round(store.cursorHud.value?.enemyVulnerabilityPct ?? 100))
 const balance = computed(() => store.timelineResult.value.rotationBalance)
 const repeatability = computed(() => balance.value?.repeatability)
@@ -134,7 +146,6 @@ const showReleaseMarkers = ref(true)
 const DEFAULT_PX_PER_TICK = 9 // 0.1s = 9px => 1s = 90px
 const MIN_PX_PER_TICK = 3
 const MAX_PX_PER_TICK = 22
-const TRACK_FIXED_WIDTH = 260
 const pxPerTick = ref<number>(DEFAULT_PX_PER_TICK)
 const tracksScrollRef = ref<HTMLElement | null>(null)
 const tracksCanvasRef = ref<HTMLElement | null>(null)
@@ -151,6 +162,11 @@ let selectionScrollFrame = 0
 let gesturePointer: GesturePointer | undefined
 const scrollbarRef = ref<HTMLElement | null>(null)
 const scrollMetrics = ref({ left: 0, max: 0, viewport: 1, content: 1 })
+// Keep a usable skill lane on phones. Share the measured label width with
+// hit tests and zoom logic so a resize doesn't shift the selected action.
+const compactTracks = computed(() => scrollMetrics.value.viewport < 530)
+const labelWidth = computed(() => compactTracks.value ? 156 : 248)
+const trackInset = computed(() => labelWidth.value + 12)
 const thumbRatio = computed(() => scrollMetrics.value.viewport / scrollMetrics.value.content)
 const scrollFraction = computed(() => scrollMetrics.value.max ? scrollMetrics.value.left / scrollMetrics.value.max : 0)
 const zoomPct = computed(() => Math.round((pxPerTick.value / DEFAULT_PX_PER_TICK) * 100))
@@ -203,7 +219,7 @@ function zoomFromScrollbar(drag: Extract<ZoomDragState, { source: 'scrollbar' }>
   if (!viewport || (drag.thumbRight >= drag.barWidth && dx >= 0)) return
   const right = Math.max(0, Math.min(1, (drag.thumbRight + dx) / drag.barWidth))
   // Keep the leftmost visible tick fixed and solve for the scale that puts the thumb at the pointer.
-  const scale = (drag.viewportWidth - right * TRACK_FIXED_WIDTH) / (right * timelineSpanTicks.value - drag.leftTick)
+  const scale = (drag.viewportWidth - right * trackInset.value) / (right * timelineSpanTicks.value - drag.leftTick)
   pxPerTick.value = right * timelineSpanTicks.value <= drag.leftTick
     ? MAX_PX_PER_TICK
     : Math.max(MIN_PX_PER_TICK, Math.min(MAX_PX_PER_TICK, scale))
@@ -763,7 +779,7 @@ function selectWarningAction(stepId: string, tick: number) {
   const card = cardLayout.value.cards.get(stepId)
   const viewport = tracksScrollRef.value
   if (card && viewport) {
-    const visibleWidth = Math.max(0, viewport.clientWidth - TRACK_FIXED_WIDTH)
+    const visibleWidth = Math.max(0, viewport.clientWidth - labelWidth.value)
     viewport.scrollLeft = Math.max(0, card.start * pxPerTick.value - visibleWidth / 2)
   }
 }
@@ -799,7 +815,7 @@ function updateMarquee(event: GesturePointer) {
   const viewport = tracksScrollRef.value?.getBoundingClientRect()
   if (!state || event.pointerId !== state.pointerId || !canvas || !viewport) return
   const bounds = canvas.getBoundingClientRect()
-  const x = Math.max(viewport.left + TRACK_FIXED_WIDTH, Math.min(event.clientX, viewport.right)) - bounds.left
+  const x = Math.max(viewport.left + labelWidth.value, Math.min(event.clientX, viewport.right)) - bounds.left
   const y = Math.max(0, Math.min(event.clientY, viewport.bottom, window.innerHeight) - bounds.top)
   if (!state.rect && Math.max(Math.abs(x - state.x), Math.abs(y - state.y)) < 4) return
   const left = Math.min(x, state.x)
@@ -881,7 +897,7 @@ function updateSelectionScroll() {
     const bounds = viewport.getBoundingClientRect()
     const oldLeft = viewport.scrollLeft
     const oldTop = window.scrollY
-    viewport.scrollLeft += edgeScrollSpeed(pointer.clientX, bounds.left + TRACK_FIXED_WIDTH, bounds.right)
+    viewport.scrollLeft += edgeScrollSpeed(pointer.clientX, bounds.left + labelWidth.value, bounds.right)
     if (marquee.value?.rect) {
       if ((pointer.clientY < 36 && bounds.top < 36) ||
           (pointer.clientY > window.innerHeight - 36 && bounds.bottom > window.innerHeight - 36)) {
@@ -1339,6 +1355,23 @@ function exportCsv() {
     <!-- MAIN 2-COLUMN WORKSPACE: Wide Timeline (Unified Frozen Character Column + Tracks + Reactor Bar) + Right Action Inspector -->
     <div class="timeline-workspace-2col">
       <section class="card track-panel">
+        <div v-if="publicTeamsEnabled && store.steps.value.length" class="stepper" aria-label="动作导航">
+          <div class="step-state" aria-live="polite">
+            <template v-if="activeAction">
+              <img :src="CHARACTER_MAP.get(store.team.value[activeAction.slot]?.characterId ?? '')?.avatarUrl" alt=""/>
+              <b>{{ activeIndex + 1 }} / {{ store.steps.value.length }}</b>
+              <span>{{ selectedEvent?.actionName ?? ACTION_MAP.get(activeAction.actionId)?.name }}</span>
+              <small>输入 {{ (activeAction.startTick / 10).toFixed(1) }}s</small>
+            </template>
+            <span v-else>选中动作查看结算 · 共 {{ store.steps.value.length }} 步</span>
+          </div>
+          <div class="step-controls">
+            <button class="btn btn-sm" :disabled="activeIndex<=0" @click="stepTo(activeIndex-1)">上一步</button>
+            <button class="btn btn-sm" :disabled="activeIndex>=store.steps.value.length-1" @click="stepTo(activeIndex+1)">下一步</button>
+            <button class="btn btn-sm" :disabled="nextSwitchIndex<0" @click="stepTo(nextSwitchIndex)">下次切人</button>
+            <button class="btn btn-sm" :disabled="nextUltIndex<0" @click="stepTo(nextUltIndex)">下次绝技</button>
+          </div>
+        </div>
         <div class="toolbar">
           <div class="toolbar-group">
             <button type="button" class="btn btn-sm" :disabled="!store.undoStack.value.length" @click="store.undo()">
@@ -1416,7 +1449,7 @@ function exportCsv() {
 
         <!-- Unified Scrollable Multi-Track Canvas with FROZEN Left Character Status Column -->
         <div ref="tracksScrollRef" id="rotation-tracks" class="tracks-scroll" @scroll="syncScrollbar">
-          <div ref="tracksCanvasRef" class="tracks-canvas" :style="{ width: `${timelineSpanTicks * pxPerTick + TRACK_FIXED_WIDTH}px` }">
+          <div ref="tracksCanvasRef" class="tracks-canvas" :class="{ compact: compactTracks }" :style="{ width: `${timelineSpanTicks * pxPerTick + trackInset}px`, '--label-width': `${labelWidth}px` }">
             <!-- Time Ruler (Left-click moves cursor, Right-drag zooms, Double right-click resets zoom) -->
             <div class="ruler-row">
               <div class="track-label ruler-corner muted">
@@ -2292,7 +2325,7 @@ function exportCsv() {
   position: sticky;
   left: 0;
   z-index: 25;
-  width: 248px;
+  width: var(--label-width);
   flex-shrink: 0;
   background: var(--bg-surface);
   border-right: 1px solid var(--border-strong);
@@ -2859,4 +2892,20 @@ function exportCsv() {
 .ins-resources dt { flex-shrink: 0; }
 .ins-resources dd { text-align: right; }
 .ins-calculation-button { align-self: flex-start; }
+.compact .char-status-cell { padding-inline: 4px; }
+.compact .cs-top, .compact .cs-gauge-row { gap: 3px; }
+.compact .cs-av { width: 25px; height: 25px; }
+.compact .cs-mini-ic { display: none; }
+.compact .cs-name { font-size: 11.5px; }
+.compact .cs-add-btn { width: 26px; height: 30px; padding: 0; }
+.compact .cs-reactor { flex-basis: 26px; height: 26px; font-size: 11px; }
+.compact .cs-gauge-lbl { width: 53px; text-overflow: ellipsis; }
+.compact .cs-gauge-num { width: 43px; }
+.stepper,.step-state,.step-controls{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.stepper{justify-content:space-between;margin-bottom:10px;padding:8px 10px;background:var(--bg-subtle);border-radius:10px;font-size:13px}
+.step-state{min-width:0;overflow-wrap:anywhere}
+.step-state img{width:28px;height:28px;border-radius:50%;object-fit:cover}
+.step-state b{color:var(--accent)}
+.step-state small{color:var(--text-secondary);font-variant-numeric:tabular-nums}
+@media(max-width:600px){.step-controls{width:100%;gap:4px}.step-controls button{flex:1;padding-inline:3px;font-size:12px}}
 </style>

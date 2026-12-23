@@ -181,7 +181,7 @@ it('shows active target resistance at resonance activation and still reads each 
     resonanceThreshold: 100, resistances: { ...createZeroElemMap(), 辐射: 0.10 } }
   const result = simulateTimeline(team, [
     { id: 'debuff', slot: 0, actionId: '1010_10103001_Ultimate', startTick: 0 },
-    { id: 'radiation', slot: 0, actionId: '1010_10101011_BasicAttack', startTick: 497 },
+    { id: 'radiation', slot: 0, actionId: '1010_10101011_BasicAttack', startTick: 489 },
   ], enemy, createDefaultFormulaConfig(), 520)
   const debuff = result.buffSpans.find(({ id }) => id === 'target_res_1010')!
   const burst = result.resonances.find(({ stepId }) => stepId === 'radiation')!

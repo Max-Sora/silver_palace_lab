@@ -55,7 +55,9 @@ import type {
   TeamMemberBuild,
   TimelineResult,
 } from '@sp-lab/engine'
-import { storage, type SavedRotationPlan } from '../storage/storageAdapter'
+import { defaultKey, inspectReference, type Preset, type PresetCheck } from '../storage/presetCatalog'
+import { shareKeyFromLocation } from '../storage/shareLocation'
+import { storage, type PresetOrigin, type SavedRotationPlan } from '../storage/storageAdapter'
 import { callWorker } from '../workers/engineClient'
 import type { PlazaRotationItem } from '../storage/plazaAdapter'
 import { usePlayerBoxStore } from './usePlayerBoxStore'
@@ -165,7 +167,9 @@ const cursorTick = ref<number>(0)
 const selectedStepId = ref<string | null>(null)
 let workspaceRankingInventory: OptimizerCandidate['rankingInventory']
 let workspaceReady = false
+const presetOrigin = shallowRef<PresetOrigin>()
 const trial = shallowRef<{ title: string; driver: string; source: string } | null>(null)
+const preferredDriver = computed(() => trial.value?.driver ?? presetOrigin.value?.driver)
 let restoreDraft: (() => void) | undefined
 const windowTicks = computed(() => rotationSettings.value.battleWindowTicks)
 const fixedInput = computed<ReviewInput | null>(() => windowTicks.value ? {
@@ -189,7 +193,7 @@ function persistWorkspace() {
   if (!workspaceReady || trial.value) return
   try {
     localStorage.setItem(workspaceStorageKey, JSON.stringify({
-      planId: activePlanId.value, title: planTitle.value, note: planNote.value, enemyId: enemyId.value,
+      planId: activePlanId.value, preset: presetOrigin.value, title: planTitle.value, note: planNote.value, enemyId: enemyId.value,
       team: team.value, steps: steps.value, endTick: rotationEndTick.value, rotationSettings: rotationSettings.value, cursor: cursorTick.value, selected: selectedStepId.value,
       previewNames: team.value.flatMap(({ characterId }) => {
         const character = CHARACTER_MAP.get(characterId ?? '')
@@ -208,6 +212,7 @@ function restoreWorkspace() {
   try {
     const saved = JSON.parse(localStorage.getItem(workspaceStorageKey) ?? 'null')
     if (!saved || !Array.isArray(saved.team) || !Array.isArray(saved.steps) || !ENEMY_MAP.has(saved.enemyId)) return
+    presetOrigin.value = saved.preset
     const rankingInventory = saved.rankingInventory
     if (typeof rankingInventory?.boxId === 'string') {
       workspaceRankingInventory = { boxId: rankingInventory.boxId }
@@ -218,7 +223,7 @@ function restoreWorkspace() {
     enemyId.value = saved.enemyId
     team.value = saved.team.map(clearUnsupportedRevelation)
     lastCommittedTeamJson = JSON.stringify(team.value)
-    const aligned = saved.rotationSettings?.battleWindowTicks ? { steps: saved.steps, delay: 0 } : prepareLoadedSteps(saved.steps)
+    const aligned = saved.preset || saved.rotationSettings?.battleWindowTicks ? { steps: saved.steps, delay: 0 } : prepareLoadedSteps(saved.steps)
     steps.value = aligned.steps
     useLoadedSettings(saved.rotationSettings)
     rotationEndTick.value = Number.isFinite(saved.endTick) && saved.endTick > 0 ? saved.endTick + aligned.delay : 0
@@ -378,12 +383,15 @@ export function useLabStore() {
     if (!publicTeamsEnabled) throw new Error('试点未启用')
     const config = createDefaultFormulaConfig()
     const checked = reviewRotation(input, config)
-    if (!checked.summary || !input.rotationSettings.battleWindowTicks) throw new Error(checked.issue?.message ?? '排轴校验失败')
+    if (!input.rotationSettings.battleWindowTicks) {
+      inspectReference(input, input.team.findIndex(m => m.characterId === info.driver))
+    }
+    if (!checked.summary) throw new Error(checked.issue?.message ?? '排轴校验失败')
     endTrial()
     commitPendingTeamEdit()
     persistWorkspace()
     const draft = {
-      title: planTitle.value, note: planNote.value, plan: activePlanId.value, enemy: enemyId.value,
+      preset: presetOrigin.value, title: planTitle.value, note: planNote.value, plan: activePlanId.value, enemy: enemyId.value,
       team: team.value, steps: steps.value, settings: rotationSettings.value, end: rotationEndTick.value,
       cursor: cursorTick.value, selected: selectedStepId.value, clipboard: clipboardSteps.value, config: formulaConfig.value,
       undo: undoStack.value, redo: redoStack.value, builds: teamUndoStack.value, loadouts: teamRedoStack.value,
@@ -392,6 +400,7 @@ export function useLabStore() {
       box: JSON.stringify(activeBox.value), options: JSON.stringify(optimizerOptions),
     }
     restoreDraft = () => {
+      presetOrigin.value = draft.preset
       planTitle.value = draft.title
       planNote.value = draft.note
       activePlanId.value = draft.plan
@@ -420,6 +429,7 @@ export function useLabStore() {
     // A share code preserves the formation. The first slot need not be the driver.
     const { field } = measureInputs(checked.timeline)
     const driver = copy.team[field.indexOf(Math.max(...field))]?.characterId
+    presetOrigin.value = undefined
     trial.value = { ...info, driver: info.driver || driver || '' }
     workspaceVersion++
     activePlanId.value = null
@@ -763,12 +773,14 @@ export function useLabStore() {
   }
 
   function importPlazaRotation(item: PlazaRotationItem, goTo: NavPage = 'timeline') {
-    if (publicTeamsEnabled && item.rotationSettings?.battleWindowTicks && (goTo === 'build' || goTo === 'timeline')) {
+    if (publicTeamsEnabled && item.rotationSettings && (item.rotationSettings.battleWindowTicks ||
+      item.presetDriver && item.rotationSettings.mode === 'repeatable') && (goTo === 'build' || goTo === 'timeline')) {
       const { team, steps, enemyId, rotationSettings, totalSeconds } = item
       return openTrial({ team, steps, enemyId, rotationSettings, totalSeconds },
-        { title: item.title, source: '分享码', driver: '' }, goTo)
+        { title: item.title, source: '分享码', driver: item.presetDriver ?? '' }, goTo)
     }
     endTrial()
+    presetOrigin.value = undefined
     const exact = item.rotationSettings?.battleWindowTicks
     const wantDet = activeDetectiveId.value
     const otherDet = hiddenDetectiveId.value
@@ -944,6 +956,7 @@ export function useLabStore() {
   ) {
     workspaceVersion += 1
     endTrial()
+    presetOrigin.value = undefined
     workspaceRankingInventory = cand.rankingInventory
     activePlanId.value = null
     const roster = replacement
@@ -972,6 +985,7 @@ export function useLabStore() {
       id: activePlanId.value || newId(),
       title: title.trim() || '未命名排轴方案',
       note: note.trim(),
+      preset: presetOrigin.value && { ...presetOrigin.value },
       enemyId: enemyId.value,
       team: JSON.parse(JSON.stringify(team.value)),
       steps: JSON.parse(JSON.stringify(steps.value)),
@@ -994,18 +1008,38 @@ export function useLabStore() {
       if (planTitle.value === title) planTitle.value = plan.title
       if (planNote.value.trim() === note.trim()) planNote.value = plan.note
     }
+    return plan
   }
 
-  async function savePlanCopy(input: ReviewInput, damage: number, title: string) {
-    const replay = reviewRotation(input, formulaConfig.value)
+  async function savePlanCopy(input: ReviewInput, damage: number, title: string, preset?: PresetOrigin) {
+    const replay = reviewRotation(input, preset ? createDefaultFormulaConfig() : formulaConfig.value)
     if (!replay.summary || replay.summary.totalDamage !== damage) throw new Error('方案条件已变更，请重新试算')
     const id = 'plan_' + Date.now() + '_' + crypto.getRandomValues(new Uint32Array(2)).join('-')
     const plan: SavedRotationPlan = {
-      ...snapshotWorkspace(title, ''), id, steps: input.steps, team: input.team, enemyId: input.enemyId, endTick: replay.end,
+      ...snapshotWorkspace(title, ''), id, preset: preset ?? presetOrigin.value, steps: input.steps, team: input.team, enemyId: input.enemyId, endTick: replay.end,
       rotationSettings: input.rotationSettings, dps: replay.summary.dps, totalDamage: replay.summary.totalDamage,
     }
     await storage.savePlan(JSON.parse(JSON.stringify(plan)))
     savedPlans.value = await storage.loadPlans()
+    const stored = savedPlans.value.find(p => p.id === id)
+    if (!stored) throw Error('副本保存后无法读回')
+    return stored
+  }
+
+  async function usePreset(p: Preset, data: PresetCheck, action: 'trial' | 'save' | 'load' | 'default', current: () => boolean) {
+    if (!current()) return
+    const origin = { id: p.id, rules: __REVIEW_RULES__, key: p.row.key, driver: p.row.members[p.row.driver].id }
+    const title = p.title + ' · ' + p.row.method
+    if (action === 'trial') {
+      openTrial(data.input, { title, source: p.row.source, driver: origin.driver }, 'timeline')
+      presetOrigin.value = origin
+      return
+    }
+    const copy = await savePlanCopy(data.input, data.summary.totalDamage, title, origin)
+    if (!current() || action === 'save') return
+    if (action === 'default') localStorage.setItem(defaultKey, copy.id)
+    loadSavedPlan(copy, 'build')
+    persistWorkspace()
   }
 
   async function savePublicationPlan(plan: SavedRotationPlan, fromWorkspace: boolean) {
@@ -1025,6 +1059,28 @@ export function useLabStore() {
     workspaceVersion += 1
     workspaceRankingInventory = undefined
     endTrial()
+    presetOrigin.value = plan.preset
+    if (plan.preset) {
+      formulaConfig.value = createDefaultFormulaConfig()
+      activePlanId.value = plan.id
+      planTitle.value = plan.title
+      planNote.value = plan.note
+      enemyId.value = plan.enemyId
+      settleTeam(JSON.parse(JSON.stringify(plan.team)))
+      steps.value = JSON.parse(JSON.stringify(plan.steps))
+      useLoadedSettings(plan.rotationSettings)
+      rotationEndTick.value = plan.endTick ?? 0
+      cursorTick.value = 0
+      selectedStepId.value = steps.value[0]?.id ?? null
+      undoStack.value = []
+      redoStack.value = []
+      teamUndoStack.value = []
+      teamRedoStack.value = []
+      clipboardSteps.value = []
+      activePage.value = destination
+      persistWorkspace()
+      return
+    }
     activePlanId.value = plan.id
     planTitle.value = plan.title
     planNote.value = plan.note
@@ -1064,7 +1120,16 @@ export function useLabStore() {
     if (workspaceVersion === version && !steps.value.length) restoreWorkspace()
     workspaceReady = true
     // Sync Detective gender preference on startup (e.g. if user chose Male Detective)
-    if (detectiveGender.value === 'male' && !windowTicks.value) {
+    if (publicTeamsEnabled && workspaceVersion === version && typeof window !== 'undefined' &&
+        !steps.value.length && !activePlanId.value && !shareKeyFromLocation(location) &&
+        !new URLSearchParams(location.search).has('preset')) {
+      try {
+        const start = savedPlans.value.find(p => p.id === localStorage.getItem(defaultKey))
+        const draft = JSON.parse(localStorage.getItem(workspaceStorageKey) ?? 'null')
+        if (!draft && start?.preset?.rules === __REVIEW_RULES__) loadSavedPlan(start, 'build')
+      } catch { /* storage may be disabled */ }
+    }
+    if (detectiveGender.value === 'male' && !windowTicks.value && !presetOrigin.value) {
       await setDetectiveGender('male')
     }
     persistWorkspace()
@@ -1086,7 +1151,7 @@ export function useLabStore() {
     planTitle,
     planNote,
     clipboardSteps,
-    trial, openTrial, endTrial, windowTicks, fixedInput, applyWindowPlan, jointUndo, jointRedo, changeWindow,
+    trial, openTrial, endTrial, usePreset, presetOrigin, preferredDriver, windowTicks, fixedInput, applyWindowPlan, jointUndo, jointRedo, changeWindow,
     runLoadoutRankingForSlot,
     importPlazaRotation,
     team,

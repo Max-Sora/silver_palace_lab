@@ -1,0 +1,185 @@
+<script lang="ts">
+import { reactive,ref } from 'vue'
+import { emptyChoice } from '../storage/rosterBoard'
+const choice=ref(emptyChoice())
+const filters=reactive({slug:'native',opening:100,advanced:false,page:1})
+</script>
+<script setup lang="ts">
+import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
+import { CHARACTER_MAP, MOTIVE_MAP, REVELATION_MAP } from '@sp-lab/engine'
+import { useLabStore } from '../composables/useLabStore'
+import { loadBoardPlan, loadDivision, rankTeams,type Board,type Result } from '../storage/rosterBoard'
+import { slicePage } from '../storage/presetCatalog'
+import TeamPicker from './TeamPicker.vue'
+const props=defineProps<{ board:Board }>()
+const store=useLabStore()
+const data=shallowRef<Result[]>([])
+const divisions=computed(()=>props.board.groups.filter(g=>g.opening===filters.opening))
+const group=computed(()=>divisions.value.find(g=>g.slug===filters.slug))
+const busy=ref(''),error=ref(''),notice=ref('')
+const expanded=shallowRef<Awaited<ReturnType<typeof loadBoardPlan>>>()
+const ids=computed(()=>[...new Set(data.value.flatMap(r=>r.members))].sort())
+const score=(r:Result)=>filters.advanced && r.advanced || r.regular
+const name=(id:string)=>CHARACTER_MAP.get(id)?.name??id
+const teams=computed(()=>rankTeams(data.value,choice.value,filters.advanced))
+const page=computed(()=>slicePage(teams.value,filters.page,10))
+const fmt=(n:number)=>n.toLocaleString('zh-CN')
+const delta=(r:Result)=>teams.value[0] && score(teams.value[0])[0] ? (100*(score(r)[0]/score(teams.value[0])[0]-1)).toFixed(2)+'%' : '—'
+let list:AbortController|undefined
+let current:AbortController|undefined
+function cancel(){
+  current?.abort()
+  expanded.value=undefined
+  notice.value=error.value=''
+  if(busy.value!=='list')busy.value=''
+}
+async function read() {
+  list?.abort()
+  cancel()
+  data.value=[]
+  const g=group.value
+  if(!g){busy.value='';error.value='当前分组尚无已验证结果';return}
+  const req=list=new AbortController()
+  busy.value='list'
+  try {
+    const rows=await loadDivision(props.board,g,req.signal)
+    if(!req.signal.aborted)data.value=rows
+  }catch(e){if(!req.signal.aborted)error.value=String(e)}
+  finally{if(!req.signal.aborted)busy.value=''}
+}
+watch(group,read,{immediate:true})
+watch([choice,()=>filters.advanced,group],()=>{filters.page=1;cancel()})
+watch(()=>filters.page,cancel)
+onBeforeUnmount(()=>{list?.abort();cancel()})
+async function open(row:Result,mode?:'trial'|'load'|'save'){
+  const g=group.value
+  if(!g)return
+  if(!mode && expanded.value?.preset.ref===row.id){cancel();return}
+  cancel()
+  const req=current=new AbortController()
+  busy.value=row.id
+  try {
+    const item=await loadBoardPlan(props.board,g,row,filters.advanced,req.signal)
+    if(req.signal.aborted)return
+    if(!mode){expanded.value=item;return}
+    await store.usePreset(item.preset,item.check,mode,()=>!req.signal.aborted)
+    if(req.signal.aborted)return
+    if(mode==='save')notice.value='已另存至我的方案'
+    else window.scrollTo(0,0)
+  }catch(e){if(!req.signal.aborted)error.value=String(e)}
+  finally{if(!req.signal.aborted)busy.value=''}
+}
+</script>
+<template>
+  <section class="board card" aria-label="全配队榜">
+    <div class="bar">
+      <select v-model="filters.slug" aria-label="计算档位">
+        <option v-for="g in divisions" :key="g.slug" :value="g.slug">{{ g.slug==='native'?'全角色 · P0':(g.slug.startsWith('latest/')?'5301 · ':'5201 · ')+g.label }}</option>
+      </select>
+      <div class="pair">
+        <button v-for="n in [100,0]" :key="n" :aria-pressed="filters.opening===n" :disabled="!board.groups.some(g=>g.slug===filters.slug&&g.opening===n)" @click="filters.opening=n">{{ n?'满能':'零能' }}</button>
+      </div>
+      <div class="pair">
+        <button :aria-pressed="!filters.advanced" @click="filters.advanced=false">常规</button>
+        <button :aria-pressed="filters.advanced" @click="filters.advanced=true">进阶</button>
+      </div>
+      <span class="hint">普通单体 · 60 秒 · 四人出手</span>
+    </div>
+    <TeamPicker v-if="ids.length" v-model="choice" :ids="ids"/>
+    <p v-if="board.partial" class="hint">部分分片已完成，暂不代表完整排名。</p>
+    <p v-if="error" role="alert">{{ error }} <button class="btn" @click="read">重试</button></p>
+    <p v-if="busy==='list'" role="status">正在校验榜单…</p>
+    <p v-if="notice" role="status">{{ notice }}</p>
+    <div v-if="group && data.length" class="bar">
+      <b>{{ fmt(page.count) }} / {{ fmt(group.teams) }} 队</b>
+      <span class="hint">{{ choice.driver?'锁定 '+name(choice.driver):'每队取已搜到的最高分主控' }} · {{ filters.advanced?'优先伤害，重合时只展示同一条轴':'与当前搜索最高伤害相差 1% 内，优先减少切人' }}</span>
+      <div class="pager">
+        <button class="btn btn-sm" :disabled="page.current===1" @click="filters.page--">上一页</button>
+        {{ page.current }} / {{ page.pages }}
+        <button class="btn btn-sm" :disabled="page.current===page.pages" @click="filters.page++">下一页</button>
+      </div>
+    </div>
+    <p v-if="data.length && !teams.length">没有符合条件的队伍。请检查必带、排除和主控选择。</p>
+    <article v-for="(r,i) in page.rows" :key="r.id" class="rank-row">
+      <div class="rank-line">
+        <strong class="rank">#{{ (page.current-1)*10+i+1 }}</strong>
+        <div class="lineup">
+          <div v-for="m in r.members" :key="m" :title="name(m)" :class="{lead:m===r.leader}">
+            <img :src="CHARACTER_MAP.get(m)?.avatarUrl" alt=""/><span>{{ name(m) }}</span>
+          </div>
+        </div>
+        <div class="metrics">
+          <b>{{ fmt(score(r)[5]) }} DPS</b>
+          <small>{{ i===0 && page.current===1?'当前筛选首位':delta(r) }}</small>
+        </div>
+        <div class="figures">
+          <span>主控 {{ name(r.leader) }} · {{ score(r)[2] }} 步 · 切换 {{ score(r)[1] }} 次 · 绝技 {{ score(r)[4] }} 次</span>
+          <small v-if="r.advanced">进阶 {{ fmt(r.advanced[5]) }} / 常规 {{ fmt(r.regular[5]) }} DPS</small>
+          <small v-else>两种选择得到同一条轴</small>
+        </div>
+        <div class="actions">
+          <button class="btn btn-sm" @click="open(r)">{{ expanded?.preset.ref===r.id?'收起':'看配装' }}</button>
+          <button class="btn btn-sm btn-primary" @click="open(r,'trial')">试用并看轴</button>
+        </div>
+      </div>
+      <p v-if="busy===r.id">正在本机重放…</p>
+      <div v-if="expanded?.preset.ref===r.id" class="expanded">
+        <div class="builds">
+          <div v-for="m in expanded.check.input.team" :key="m.slot">
+            <b>{{ name(m.characterId!) }} · P{{ m.constellation }}</b>
+            <span>{{ MOTIVE_MAP.get(m.motiveId ?? '')?.name || '无动机' }} R{{ m.motiveRefinement }}</span>
+            <span>{{ REVELATION_MAP.get(m.revelationId ?? '')?.name || '无启示' }}</span>
+          </div>
+        </div>
+        <div class="bar">
+          <span>已重放 · 总伤 {{ fmt(score(r)[0]) }} · 动作重叠切换 {{ score(r)[3] }} 次 · 搜索调用 {{ expanded.calls }}</span>
+          <button class="btn btn-sm" @click="open(r,'load')">载入配装和轴</button>
+          <button class="btn btn-sm" @click="open(r,'save')">保存为我的方案</button>
+        </div>
+      </div>
+    </article>
+    <small class="hint">同队按四人去重。男女侦探分开计算，不能同队。每个场景首轮上限 {{ board.budget }} 次重放，无解时增加预算。成绩是有限搜索的模型估算。</small>
+  </section>
+</template>
+<style scoped>
+.board{display:grid;gap:14px;grid-template-columns:minmax(0,1fr);padding:16px;font-size:13px}
+.bar,.actions,.pager,.pair,.lineup,.lineup>div{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.bar{gap:10px}
+.pager{margin-left:auto}
+select,.pair,.expanded{border:0;background:var(--bg-subtle);color:inherit;border-radius:9px}
+select{padding:9px;max-width:100%;font:inherit}
+.pair{padding:3px;gap:2px}
+.pair button{padding:6px 12px;cursor:pointer;background:transparent;border:0;color:inherit;font:inherit;border-radius:7px}
+.pair [aria-pressed=true]{color:var(--accent);background:var(--bg-surface);box-shadow:var(--shadow-sm);font-weight:600}
+.rank-row{border-top:1px solid var(--border-subtle);padding-top:12px}
+.rank-line{display:grid;grid-template-columns:48px minmax(280px,1.6fr) 112px minmax(210px,1fr) auto;gap:12px;align-items:center}
+.rank,.metrics b,.lead{color:var(--accent);font-weight:650}
+.rank,.metrics b{font-size:16px;font-variant-numeric:tabular-nums}
+.lineup{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
+.lineup>div{gap:5px;font-size:12px}
+.lineup img{width:40px;height:40px;border-radius:50%;object-fit:cover}
+.lead img{box-shadow:0 0 0 2px var(--accent)}
+.hint,small{font-size:12px;line-height:1.6;color:var(--text-secondary)}
+.expanded{padding:12px;margin-top:12px}
+.builds{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:12px}
+.builds div,.metrics,.figures{display:grid;gap:3px}
+[role=alert]{color:var(--danger)}
+@media(max-width:1050px){
+.rank-line{grid-template-columns:42px 1fr auto;gap:8px}
+.lineup>div{flex-direction:column}
+.figures{grid-column:1/3}
+.builds{grid-template-columns:repeat(2,1fr)}
+}
+@media(max-width:620px){
+.board{padding:11px;gap:11px}
+.rank-line{grid-template-columns:32px 1fr auto}
+.lineup span{display:none}
+.lineup img{width:31px;height:31px}
+.bar select{width:100%}
+.rank,.metrics b{font-size:13px}
+.figures{grid-column:1/-1;font-size:12px}
+.actions{grid-column:1/-1}
+.actions button{flex:1}
+.pager{margin-left:0}
+}
+</style>

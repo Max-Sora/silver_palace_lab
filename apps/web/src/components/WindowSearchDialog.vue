@@ -12,7 +12,8 @@ const store = useLabStore()
 const { team, fixedInput } = store
 const dialog = ref<HTMLDialogElement>()
 const field = measureInputs(store.timelineResult.value).field
-const driver = ref(field.indexOf(Math.max(...field)))
+const presetSlot = team.value.findIndex(m => m.characterId === store.preferredDriver.value)
+const driver = ref(presetSlot < 0 ? field.indexOf(Math.max(...field)) : presetSlot)
 const opening = ref<'keep' | 'full' | 'empty'>('keep')
 const useSeed = ref(!!store.steps.value.length)
 const budget = ref(180)

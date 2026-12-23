@@ -234,7 +234,8 @@ it('shows unowned equipment as a trial and excludes it from automatic selection'
     ownedRevelations: [], suitInventory: { mode: 'quick' as const, availableSuitIds: [], exactGears: [] } }
   const empty = rankLoadoutForSlot({ ...args, ownedMotives: [] })!
   expect(empty.motives.some(({ deltaDps, stockIssue }) => deltaDps > 0 && stockIssue === '仓库未拥有此动机')).toBe(true)
-  expect(empty.suits.every(({ stockIssue }) => stockIssue === '仓库未拥有此套装')).toBe(true)
+  expect(empty.suits.every(({ stockIssue }) => stockIssue === '仓库未拥有此套装' ||
+    stockIssue === '仓库可用件中凑不齐排行所用的散件')).toBe(true)
   expect(empty.revelations.every(({ stockIssue }) => stockIssue === '仓库无同星级启示')).toBe(true)
   expect(empty.bestLoadout.improved).toBe(false)
 

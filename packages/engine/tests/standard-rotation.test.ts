@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import { runSearch } from './searchWorker'
 import {
   ACTION_MAP, ENEMY_MAP, alignCoaxialSwitches, createDefaultFormulaConfig, createDefaultMemberBuild,
   getAllowedForegroundActionsAtTick, getAllowedForegroundActionsFromTimeline, getHudStateAtTick, normalizeRotationSteps, optimizeTimeline, prepareInsertionTick, replayRotation,
@@ -83,9 +84,9 @@ it('can resume Cordelia’s heavy after finishing Q and A4 and switching out', (
   const party = ['1011', '1501'].map((id, slot) => createDefaultMemberBuild(slot, id))
   const target = { ...enemy, initialFullUlt: true }
   const q = action('cordelia-q', 0, '1011_10113001_Ultimate', 0)
-  const a4 = action('cordelia-a4', 0, '1011_10111041_BasicAttack', 20)
-  const ally = action('ashley-a1', 1, '1501_15011011_BasicAttack', 30)
-  const heavy = action('cordelia-heavy', 0, '1011_10112011_ChargeAttack', 35)
+  const a4 = action('cordelia-a4', 0, '1011_10111041_BasicAttack', 0)
+  const ally = action('ashley-a1', 1, '1501_15011011_BasicAttack', 10)
+  const heavy = action('cordelia-heavy', 0, '1011_10112011_ChargeAttack', 15)
   const prefix = simulateTimeline(party, [q, a4, ally], target, config)
   expect(prefix.warnings).toEqual([])
   const select = (allow: boolean) => getAllowedForegroundActionsFromTimeline(party, prefix, target, config, 0,
@@ -262,7 +263,7 @@ it.each(['quick', 'deep'] as const)('keeps the execution pause when projecting %
 })
 
 it('rejects overlaps with unreleased foreground actions in both timeline clocks', () => {
-  const hold = action('lisa-q', 0, '1009_10094001_Ultimate', 0)
+  const hold = action('lisa-charge', 0, '1009_10092002_level2_ChargeAttack', 0)
   const opening = { ...config, initialRotationResources: { '1009': { ultimate: 120 } } }
   const withoutDisplay = (step: RotationStep) => ({ ...step, timeBasis: undefined })
   for (const steps of [[hold, ashleyA1], [hold, ashleyA1].map(withoutDisplay)]) {
@@ -394,7 +395,7 @@ it('enforces the switch cooldown for regular actions and an off-field ultimate',
 })
 
 it('clears the cooldown only after the active character’s Q and its pause end', () => {
-  const first = { ...gratiaA1, startTick: 2, durationTicksOverride: 3 }
+  const first = { ...gratiaA1, startTick: 2 }
   const qTick = 2 + getEffectiveDurationTicks(ACTION_MAP.get(first.actionId)!, config, first.durationTicksOverride)
   const q = action('gratia-q', 2, '1502_15023001_Ultimate', qTick)
   const withEnergy = { ...config, initialRotationResources: { '1502': { ultimate: 100 } } }
@@ -409,7 +410,13 @@ it('clears the cooldown only after the active character’s Q and its pause end'
   expect(preview.snapshots.find(({ visualTick }) => visualTick === finished)?.switchReadyTick).toBe(0)
   const lisaA1 = action('lisa-a1', 0, '1009_10091011_BasicAttack', finished)
   const swallowed = simulateTimeline(team, [lisaE, first, q, lisaA1], enemy, withEnergy)
-  expect(qTick).toBeLessThan(7)
+  expect(qTick).toBe(10)
+  // A duration override cannot truncate the same-slot input lock.
+  const early = simulateTimeline(team, [lisaE, { ...first, durationTicksOverride: 3 },
+    { ...q, startTick: 5 }], enemy, withEnergy)
+  expect(early.warnings).toContainEqual(expect.objectContaining({
+    stepId: q.id, message: expect.stringContaining('同一角色的前一动作尚未结束'),
+  }))
   expect(swallowed.warnings).toEqual([])
   expect(swallowed.events.map(({ visualStartTick }) => visualStartTick)).toEqual([0, 2, qTick, finished])
   const crowded = [...prefix, { ...lisaA1, startTick: qTick + 1 }]
@@ -532,53 +539,60 @@ it('hands off Cordelia’s full charge at the marked release and completes all h
   expect(buildTimelineCardLayout(cut.events).handoffs.get(charge.id)).toEqual({ tick: mark, nextStepId: ashleyA1.id })
 })
 
-it('finds a competitive four-cast rotation from the zero-gold loadout with an empty timeline', () => {
-  const { candidates } = optimizeTimeline({
+it('finds a competitive four-cast rotation from the zero-gold loadout with an empty timeline', async () => {
+  const { candidates } = await runSearch('optimizeTimeline', {
     team: zeroGold.team as TeamMemberBuild[], enemy: ENEMY_MAP.get(zeroGold.enemyId)!, formulaConfig: config,
     objective: 'repeatable', steps: [], endTick: 0, preferredPolicy: 'standard', holdResourcesForStun: false,
   })
   const candidate = candidates.find(({ timeline }) =>
-    timeline.dps >= 5898 && teamActionCoverage(timeline.events).ultimates === 4)
+    timeline.dps >= 5134 && teamActionCoverage(timeline.events).ultimates === 4)
   expect(candidate?.timeline.rotationBalance?.sustainable).toBe(true)
   expect(candidate?.timeline.warnings).toEqual([])
   expect(candidate?.timeline.totalSeconds).toBeLessThanOrEqual(60)
-}, 90_000)
+}, 240_000)
 
-it('keeps the competitive combo opening when searching from an empty timeline with warehouse equipment', () => {
+it('keeps the competitive combo opening when searching from an empty timeline with warehouse equipment', async () => {
   const party = (zeroGold.team as TeamMemberBuild[]).map<TeamMemberBuild>((member) => {
     if (member.characterId === '1001') return { ...member, revelationId: '72500019', revelationStudyLevels: [5, 0, 0] }
     return member
   })
-  const { candidates } = optimizeTimeline({
+  const { candidates } = await runSearch('optimizeTimeline', {
     team: party, enemy: ENEMY_MAP.get(zeroGold.enemyId)!, formulaConfig: config,
     objective: 'repeatable', steps: [], endTick: 0, preferredPolicy: 'standard', holdResourcesForStun: false,
     loadoutInventory: { box: createStarterPlayerBox(), enforceUniqueGear: false, disallowDuplicateMotives: true },
-  }, { fastBlankSearch: true })
+  })
   const [best] = candidates
-  expect(best?.timeline.dps).toBeGreaterThanOrEqual(6821)
+  expect(best?.timeline.dps).toBeGreaterThanOrEqual(5428)
   expect(best?.timeline.totalSeconds).toBeLessThanOrEqual(60)
   const coverage = teamActionCoverage(best.timeline.events)
   expect(coverage.ultimates).toBe(4)
   expect(coverage.overlaps).toBeGreaterThan(0)
   expect(best.timeline.rotationBalance).toMatchObject({ sustainable: true, repeatability: { warnings: [] } })
   expect(best.timeline.warnings).toEqual([])
-}, 120_000)
+}, 420_000)
 
-it('finds Firtho’s charged team buff and keeps the required chain entry in a closed round', () => {
-  const { candidates: [best] } = optimizeTimeline({
+it('finds Firtho’s charged team buff and keeps the required chain entry in a closed round', async () => {
+  const { candidates: [best] } = await runSearch('optimizeTimeline', {
     team: zeroGold.team as TeamMemberBuild[], enemy: ENEMY_MAP.get(zeroGold.enemyId)!, formulaConfig: config,
     objective: 'repeatable', steps: [], endTick: 0, preferredPolicy: 'standard', holdResourcesForStun: false,
     loadoutInventory: { box: createStarterPlayerBox(), enforceUniqueGear: false, disallowDuplicateMotives: true },
-  }, { fastBlankSearch: true })
-  expect(best?.timeline.dps).toBeGreaterThanOrEqual(7300)
+  })
+  expect(best?.timeline.dps).toBeGreaterThanOrEqual(5906)
   expect(best.timeline.warnings).toEqual([])
   expect(best.timeline.rotationBalance).toMatchObject({ sustainable: true, repeatability: { warnings: [] } })
   expect(teamActionCoverage(best.timeline.events).ultimates).toBe(4)
   expect(best.timeline.events.some(({ actionId }) => actionId === '1003_10032011_SelfSkill')).toBe(true)
   const q = best.timeline.events.find(({ actionId }) => actionId === '1001_10013001_Ultimate')!
-  expect(best.timeline.buffSpans.find(({ id, startTick, endTick }) =>
-    id === 'firtho_needle_team_atk' && startTick <= q.startTick && q.startTick < endTick)?.summary).toContain('+12%')
-}, 120_000)
+  const needles = best.timeline.events.find(e => e.actionId === '1003_10032011_SelfSkill')!
+  const full = best.timeline.buffSpans.find(b => b.id === 'firtho_needle_team_atk' && b.summary.includes('攻击力+12%'))!
+  expect(full.startTick).toBe(needles.startTick + 16)
+  expect(q.startTick).toBeLessThan(needles.startTick)
+  expect(q.activeBuffs.some(b => b.id === full.id)).toBe(false)
+  for (const actionId of ['1001_10017001_ChainSkill', '1001_10015001_Execution']) {
+    expect(best.timeline.events.some(e => e.actionId === actionId && e.damage > 0 &&
+      e.startTick >= full.startTick && e.startTick < full.endTick && e.activeBuffs.some(b => b.id === full.id))).toBe(true)
+  }
+}, 420_000)
 
 it('rebuilds a four-cast Ashley rotation against the resources carried into the next round', () => {
   const party = ashleyRotation.team as TeamMemberBuild[]

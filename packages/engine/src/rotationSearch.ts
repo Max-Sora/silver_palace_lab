@@ -1049,6 +1049,14 @@ export function searchTeamRotations(
   duration: RotationSearchDuration, compact = false, preferredPolicy?: RotationSearchPolicy,
   options?: { extraChainSlot?: number; conserveUltimate?: boolean; screenOnly?: boolean | 'warehouse'; retryResourceCycle?: true | { withoutStunWindow: true; openingHint?: CursorHudState }; fundedOpening?: boolean; holdResourcesForStun?: boolean; allowComboResumes?: boolean; beamSearch?: BeamSearchStats },
 ): StrategySimulationResult[] {
+  return searchTeamPass(team, enemy, config, duration, compact, preferredPolicy, options, false)
+}
+
+function searchTeamPass(
+  team: TeamMemberBuild[], enemy: EnemyDef, config: FormulaConfig, duration: RotationSearchDuration,
+  compact: boolean, preferredPolicy: RotationSearchPolicy | undefined, options: Parameters<typeof searchTeamRotations>[6],
+  excludeImplicitResumes: boolean,
+): StrategySimulationResult[] {
   const extraChainSlot = options?.extraChainSlot
   const holdResourcesForStun = options?.holdResourcesForStun !== false
   const allowComboResumes = options?.allowComboResumes === true
@@ -1268,6 +1276,11 @@ export function searchTeamRotations(
   const makeStep = (length: number, slot: number, actionId: string, startTick: number): RotationStep =>
     ({ id: `search_${length + 1}`, slot, actionId, startTick, timeBasis: 'battle' })
 
+  // A filler inserted between linked moves may turn the suffix into an
+  // implicit switch-back. Reject that *branch* before it displaces a legal one.
+  const hasForbiddenResume = (timeline: TimelineResult) =>
+    excludeImplicitResumes && timeline.events.some(event => event.resumedComboFrom !== undefined)
+
   function extend(branch: SearchBranch, step: RotationStep, replay = simulate): SearchBranch | undefined {
     const action = ACTION_MAP.get(step.actionId)
     if (!action || !canScheduleCatalogAction(action)) return
@@ -1277,7 +1290,7 @@ export function searchTeamRotations(
     const steps = [...branch.steps, step]
     const timeline = replay(steps)
     const event = timeline.events.find(({ stepId }) => stepId === step.id)
-    if (!event || event.warnings.length) return
+    if (!event || event.warnings.length || hasForbiddenResume(timeline)) return
     return { steps, timeline }
   }
 
@@ -1748,7 +1761,7 @@ export function searchTeamRotations(
         const result = simulateBranch([...steps, step])
         if (usesCombos || slideToShoot) openerReplays.set(openerKey(step), result)
         const event = result.events.at(-1)
-        if (!event || event.warnings.length || (budgetsCycle && result.stunCount > maxStunCount) ||
+        if (!event || event.warnings.length || (excludeImplicitResumes && event.resumedComboFrom) || (budgetsCycle && result.stunCount > maxStunCount) ||
           (carried && !beam && !matchesCarried([...steps, step]))) continue
         const previousEnd = beam && last
           ? Math.min(last.endTick, last.startTick + getForegroundReleaseTicks(previous, last.durationTicks))
@@ -1841,7 +1854,7 @@ export function searchTeamRotations(
             score: 0, quick: false })
         }
         function considerPath(fork: SearchBranch, opener: MoveOption, ending: number) {
-          if (isCynthiaContinuation(fork.steps.at(-1)!.actionId)) return
+          if (isCynthiaContinuation(fork.steps.at(-1)!.actionId) || hasForbiddenResume(fork.timeline)) return
           if (budgetsCycle && fork.timeline.stunCount > maxStunCount) return
           if (savesBreakForEnergy && fork.timeline.stunCount > timeline.stunCount) return
           if (!beam && !matchesCarried(fork.steps)) return
@@ -1972,7 +1985,7 @@ export function searchTeamRotations(
           if (alignCoaxialSwitches(trial, config, timing?.openingSlot).delay) continue
           const replay = simulateBranch(trial)
           const breakTick = replay.snapshots.at(-1)?.enemyStunStartTick ?? -1
-          if (replay.warnings.length || (carried && !matchesCarried([...prefix.steps, ...continuation])) ||
+          if (replay.warnings.length || hasForbiddenResume(replay) || (carried && !matchesCarried([...prefix.steps, ...continuation])) ||
             (untilRecovery && replay.stunCount > maxStunCount) ||
             (savesBreakForEnergy && replay.stunCount > baseline.stunCount) ||
             (rush && baselineBreak !== -1 && (breakTick === -1 || breakTick > baselineBreak)) ||
@@ -2039,7 +2052,9 @@ export function searchTeamRotations(
     }
     return {
       strategy, steps, timeline: timeline.totalTicks === end ? timeline : simulateBranch(steps, end), ruleHits: {}, holdResourcesForStun, allowComboResumes,
-      ...(standard && { searchLimitTicks: limit }),
+      // Inserting a cast or shifting a switch can extend a projected axis.
+      // Keep the fixed battle budget through all subsequent gear and timing trials.
+      ...((standard || typeof duration === 'number') && { searchLimitTicks: limit }),
       stunCycleCompleted: untilRecovery ? completed : undefined,
     }
   }
@@ -2075,7 +2090,7 @@ export function searchTeamRotations(
       let timeline = replayRotation(team, steps, enemy, config, endTick, rotationSettings, undefined, { teamStats })
       const nextRoundWarning = timeline.rotationBalance?.repeatability?.warnings[0]
       const closing = timeline.snapshots.at(-1)
-      if (standard && !timeline.warnings.length && closing && nextRoundWarning && nextRoundWarning.tick < FOREGROUND_SWITCH_COOLDOWN_TICKS &&
+      if (!timeline.warnings.length && closing && nextRoundWarning && nextRoundWarning.tick < FOREGROUND_SWITCH_COOLDOWN_TICKS &&
           nextRoundWarning.message.includes('切人冷却中')) {
         // The next round keeps the active character and any unfinished switch cooldown.
         const aligned = alignCoaxialSwitches(steps, config, closing.activeSlot)
@@ -2098,6 +2113,31 @@ export function searchTeamRotations(
     return {
       ...result, steps, timeline, strategy: { ...result.strategy, targetDurationSec: end / 10 },
       stunCycleCompleted: untilRecovery ? recoveryEnd > 0 && recoveryEnd <= limit : undefined,
+    }
+  }
+
+  // A carried draft can still overspend on the second pass. Drop only a
+  // rejected input, keep the remaining times, and check the whole loop again.
+  // Never treat a partially funded draft or a shorter time budget as a win.
+  function repairCycle(draft: StrategySimulationResult) {
+    let steps = draft.steps
+    const settings = rotationSettingsForObjective('repeatable')
+    for (let n = 0; n < Math.min(24, draft.steps.length); n++) {
+      const end = visualEndTickForBattleDuration(steps, config, draft.timeline.totalTicks)
+      const timeline = replayRotation(team, steps, enemy, config, end, settings, undefined, { teamStats })
+      const warning = timeline.warnings[0] ?? timeline.rotationBalance?.repeatability?.warnings[0]
+      if (!warning) {
+        const recovery = untilRecovery ? getFirstStunEndTick(timeline.snapshots) : 0
+        const candidate = { ...draft, steps, timeline, rotationSettings: settings,
+          strategy: { ...draft.strategy, targetDurationSec: timeline.totalSeconds },
+          stunCycleCompleted: untilRecovery ? recovery > 0 && recovery <= timeline.totalTicks : undefined }
+        if (timeline.totalTicks <= limit && !hasForbiddenResume(timeline) &&
+            teamActionCoverage(timeline.events).used === members.length &&
+            candidate.stunCycleCompleted !== false && canRecommendRotation(candidate, true, team)) return candidate
+        return
+      }
+      if (!warning.stepId || !steps.some(step => step.id === warning.stepId)) return
+      steps = steps.filter(step => step.id !== warning.stepId)
     }
   }
 
@@ -2388,6 +2428,7 @@ export function searchTeamRotations(
     if (options?.retryResourceCycle) {
       let bestCycle: StrategySimulationResult | undefined
       let draftCycle: StrategySimulationResult | undefined
+      const unfunded: StrategySimulationResult[] = []
       for (const delayBreakForEnergy of withoutStunWindow || !holdResourcesForStun ? [false] : [false, true]) {
         let nextOpening = extendedCycle?.openingHint ?? openingHud
         const checkedOpenings = new Set<string>()
@@ -2420,6 +2461,7 @@ export function searchTeamRotations(
             bestCycle = replay
             break
           }
+          if (withoutStunWindow) unfunded.push(replay)
           if (withoutStunWindow && !replay.timeline.warnings.length &&
               (!draftCycle || compareTeamPlans(replay, draftCycle, team) < 0)) draftCycle = replay
           const end = replay.timeline.snapshots.at(-1)
@@ -2460,7 +2502,14 @@ export function searchTeamRotations(
             bestCycle = projected
             break
           }
+          unfunded.push(projected)
           carried = projected.timeline.snapshots.at(-1)
+        }
+      }
+      if (!bestCycle && (allowComboResumes || excludeImplicitResumes || !draftCycle?.timeline.events.some(e => e.resumedComboFrom))) {
+        for (const candidate of unfunded) {
+          const closed = repairCycle(candidate)
+          if (closed && (!bestCycle || compareTeamPlans(closed, bestCycle, team) < 0)) bestCycle = closed
         }
       }
       const result = bestCycle ?? draftCycle
@@ -2554,6 +2603,7 @@ export function searchTeamRotations(
         if (considered.has(key)) return
         considered.add(key)
         const projected = projectResult(candidate)
+        if (hasForbiddenResume(projected.timeline)) return
         if (!best || compareTeamPlans(projected, best, team) < 0) {
           best = projected
           bestUnprojected = candidate.steps
@@ -2771,6 +2821,13 @@ export function searchTeamRotations(
   const ranked = [...ordinary, ...results].filter((result) => withinSearchLimit(result) &&
     (allowComboResumes || !result.timeline.events.some(({ resumedComboFrom }) => resumedComboFrom)))
     .sort((a, b) => compareTeamPlans(a, b, team))
+  // A partial combo may disappear when projecting the battle window. Preserve
+  // successful projected winners. If they all require a forbidden switch-back,
+  // re-run once, pruning those branches before they crowd out legal alternatives.
+  if (!allowComboResumes && !excludeImplicitResumes && results.length && !ranked.length &&
+      results.some(r => r.timeline.events.some(e => e.resumedComboFrom))) {
+    return searchTeamPass(team, enemy, config, duration, compact, preferredPolicy, options, true)
+  }
   if (!allowComboResumes) return ranked
 
   const distinct = new Set<string>()

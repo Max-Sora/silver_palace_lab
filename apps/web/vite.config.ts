@@ -1,3 +1,4 @@
+import { factoryFiles } from '../../scripts/preset-files.mjs'
 import { reviewVersion } from '../../scripts/review-version.mjs'
 import { defineConfig, normalizePath, type Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
@@ -43,13 +44,37 @@ function manualChunks(id: string) {
   return actionData.has(file) ? 'action-data' : 'game-data'
 }
 
+function factoryPlugin(rules: string): Plugin {
+  let files: Record<string, unknown> | undefined
+  function built() {
+    return files ??= factoryFiles(rules)
+  }
+  return {
+    name: 'factory-presets',
+    configureServer(server) {
+      server.middlewares.use('/presets/', (req, res, next) => {
+        const path = (req.url || '').split('?')[0].replace(/^\//, '')
+        if (!Object.hasOwn(built(), path)) return next()
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify(built()[path]))
+      })
+    },
+    generateBundle() {
+      for (const [path, value] of Object.entries(built())) {
+        this.emitFile({ type: 'asset', fileName: 'presets/' + path, source: JSON.stringify(value) })
+      }
+    },
+  }
+}
+const presetRules = process.env.VITE_PUBLIC_TEAMS !== '0' ? reviewVersion() : ''
+
 export default defineConfig({
   base: './',
   define: {
-    __REVIEW_RULES__: JSON.stringify(process.env.VITE_PUBLIC_TEAMS === '1' ? reviewVersion() : ''),
+    __REVIEW_RULES__: JSON.stringify(presetRules),
     __SITE_BUILD_DATE__: JSON.stringify(new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date())),
   },
-  plugins: [vue(), engineWorkerEntry(), process.env.VITE_ONLINE_PLAZA === 'toy-structured' && {
+  plugins: [presetRules && factoryPlugin(presetRules), vue(), engineWorkerEntry(), process.env.VITE_ONLINE_PLAZA === 'toy-structured' && {
     name: 'bilibili-toy-sdk',
     transformIndexHtml: () => [{
       tag: 'script',

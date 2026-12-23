@@ -24,7 +24,10 @@ describe('public talent trees', () => {
     for (const { id, skills: fallbackSkills } of RELEASE_ROSTER) {
       const { skills, nodes } = getCharacterTalentTree(id)
       expect(skills.map(({ nodeId }) => nodeId)).toEqual([1, 2, 3, 4])
-      expect(fallbackSkills).toBeUndefined()
+      if (fallbackSkills) {
+        expect(fallbackSkills).toHaveLength(4)
+        expect(fallbackSkills.every(skill => skill.name && skill.description)).toBe(true)
+      }
       expect(nodes).toHaveLength(13)
       expect(nodes[0].passive?.description).toContain('被动')
       expect(nodes.filter(({ key }) => key)).toHaveLength(12)

@@ -19,7 +19,8 @@ it('schedules and marks a switch two ticks inside the window', () => {
   expect(getForegroundReleaseMarkTicks({ ...action, coaxialWindows: [[33, 35]] }, duration)).toBeUndefined()
   expect(getForegroundReleaseMarkTicks({ ...action, coaxialWindows: [[33, 35], [36, 41]] }, duration)).toBe(38)
   const charged = { ...action, coaxialWindows: undefined, chargeTicks: 26 }
-  expect(getForegroundReleaseMarkTicks(charged, duration)).toBe(28)
+  // A charge duration alone is not a published switch window.
+  expect(getForegroundReleaseMarkTicks(charged, duration)).toBeUndefined()
 })
 
 it('moves a recorded early switch and shifts the following actions by the same amount', () => {
@@ -133,7 +134,7 @@ it.each(['1001', '1002'])('allows detective %s to hand off the quick shot withou
   expect(getForegroundReleaseTicks(normal, getEffectiveDurationTicks(normal, config))).toBeGreaterThan(2)
   expect(prepareInsertionTick(steps, config, 1, quickStart + 1, swap.actionId, 0)).toBe(quickStart + 2)
   const tooEarly = simulateTimeline(team, [...steps, { ...swap, startTick: quickStart + 1 }], enemy, config)
-  expect(tooEarly.warnings[0]?.message).toContain('不在合轴窗口')
+  expect(tooEarly.warnings[0]?.message).toContain('尚未到合轴窗口')
   const handedOff = simulateTimeline(team, [...steps, { ...swap, startTick: quickStart + 2 }], enemy, config)
   expect(handedOff.warnings).toEqual([])
   expect(handedOff.events.at(-2)?.directHits?.map(({ tick }) => tick - quickStart))

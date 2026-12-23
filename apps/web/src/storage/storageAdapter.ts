@@ -1,6 +1,9 @@
 import type { FormulaConfig, PlayerBoxSnapshot, RotationSettings, RotationStep, TeamMemberBuild } from '@sp-lab/engine'
 
+export interface PresetOrigin { id: string; driver: string; rules: string; key: string }
+
 export interface SavedRotationPlan {
+  preset?: PresetOrigin
   id: string
   title: string
   note: string

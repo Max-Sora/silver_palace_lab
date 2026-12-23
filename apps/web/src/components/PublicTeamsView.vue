@@ -1,233 +1,376 @@
 <script lang="ts">
-import { reactive } from 'vue'
-// Keep the last filters on return without persisting a trial to the workspace.
-const filters = reactive({ opening: 100, driver: '', member: '', route: 'regular', seconds: 60, page: 1 })
+import { reactive, ref } from 'vue'
+import { initialQuery } from '../storage/presetCatalog'
+const q = reactive(initialQuery())
+const page = ref(1)
+const tab = ref('常用档')
+import { emptyChoice } from '../storage/rosterBoard'
+const selection = ref(emptyChoice())
 </script>
-
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { CHARACTERS, CHARACTER_MAP, ENEMY_MAP, computeTeamStats } from '@sp-lab/engine'
+import { computed, defineAsyncComponent, onBeforeUnmount, shallowRef, watch } from 'vue'
+import { CHARACTER_MAP, ACTION_MAP, ENEMY_MAP, MOTIVE_MAP, computeTeamStats, createDefaultFormulaConfig } from '@sp-lab/engine'
 import { useLabStore } from '../composables/useLabStore'
-import { checkPage, verifyFile, type PublicTeam, type TeamFile, type TeamPage } from '../storage/teamReview'
+import { clearQuery, matchesPreset, matchesTeam, getCatalog, getPreset, slicePage, formName, historyPage, getOriginal,
+  type Preset, type Catalog, type HistoryItem, type Original, type PresetCheck } from '../storage/presetCatalog'
+import { decodeShareCode } from '../storage/shareCode'
 import { buildCompactRotationGroups, buildSquadCards } from './rotationPresentation'
-import RotationLoadButtons, { type RotationDestination } from './RotationLoadButtons.vue'
+import TeamPicker from './TeamPicker.vue'
+import OriginalRecord from './OriginalRecord.vue'
 import RotationPresentation from './RotationPresentation.vue'
-
+const BoardView = defineAsyncComponent(() => import('./RosterBoard.vue'))
+const Pilot = defineAsyncComponent(() => import('./PilotTeamsView.vue'))
+const remote = import.meta.env.VITE_PILOT_FEED === '1'
 const store = useLabStore()
-const rules = __REVIEW_RULES__
-const page = shallowRef<TeamPage>()
-const loading = ref(false)
-const failure = ref('')
-const pending = ref('')
-const detailError = ref('')
-const detail = shallowRef<Awaited<ReturnType<typeof verifyFile>>>()
-let listQuery: AbortController | undefined
-let itemQuery: AbortController | undefined
-const fmt = (n: number) => n.toLocaleString('zh-CN')
-const title = (r: PublicTeam) => {
-  const m = r.members[r.driver]
-  return `${CHARACTER_MAP.get(m.id)?.name} P${m.potential} · ${r.route === 'regular' ? '常规' : '进阶'}${r.seconds} 秒`
-}
-const presentation = computed(() => {
-  const d = detail.value
-  if (!d) return
-  const team = d.input.team
-  const cards = buildSquadCards(team, computeTeamStats(team, ENEMY_MAP.get(d.input.enemyId)!).members, d.summary.slots)
-  return { cards, groups: buildCompactRotationGroups(d.timeline.events, cards, d.input.steps) }
+const catalog = shallowRef<Catalog>()
+const err = ref(''), msg = ref(''), busy = ref(''), code = ref('')
+const preview = shallowRef<Awaited<ReturnType<typeof decodeShareCode>>>()
+const selected = reactive<Record<string, string>>({})
+const detail = shallowRef<{ id: string; check: PresetCheck }>()
+const raw = shallowRef<{ id: string; record: Original }>()
+const past = shallowRef<HistoryItem[]>([])
+const archived = computed(() => tab.value === '历史对照')
+const groups = computed(() => catalog.value?.groups.filter(g => !archived.value || g.shard) ?? [])
+const profile = computed(() => groups.value.find(g => g.id === q.group))
+const tabs = computed(() => ['常用档', ...(catalog.value?.board ? ['全配队榜'] : []), '全部档案', '我的方案', ...(catalog.value?.groups.some(g => g.shard) ? ['历史对照'] : []),
+  ...(catalog.value?.blocked?.length ? ['待迁移'] : []), ...(remote ? ['试点榜'] : [])])
+const entries = computed(() => catalog.value?.entries ?? [])
+const names = (id: string) => CHARACTER_MAP.get(id)?.name ?? id
+const common = computed(() => groups.value.filter(g => ['常用','原生示例'].includes(g.section)))
+const shortcuts = computed(() => [...common.value.filter(g => !g.id.endsWith('-0') && !/K[24]-/.test(g.id)),
+  ...groups.value.filter(g => ['legacy/P0','legacy/all4','legacy/five','legacy/P6R1'].includes(g.id))])
+const all = computed(() => entries.value.flatMap(p => p.row.members))
+const distinct = <T,>(values: T[]) => [...new Set(values)]
+const ids = computed(() => distinct([...all.value, ...past.value.flatMap(r => r.members)].map(m => m.id)))
+const weapons = computed(() => distinct([...all.value, ...past.value.flatMap(r => r.members)].flatMap(m => m.motive ? [m.motive] : [])))
+const variants = computed(() => {
+  const m = new Map<string, Preset[]>()
+  for (const p of entries.value) {
+    if (!m.has(p.ref)) m.set(p.ref, [])
+    m.get(p.ref)!.push(p)
+  }
+  return m
 })
-async function fetchJson<T>(path: string, signal: AbortSignal): Promise<T> {
-  const res = await fetch(new URL('./pilot/' + path, document.baseURI), {
-    mode: 'same-origin', credentials: 'omit', redirect: 'error', signal, cache: 'no-store',
+function priority(p: Preset) {
+  const i = shortcuts.value.findIndex(g => g.id === p.group)
+  return i < 0 ? shortcuts.value.length : i
+}
+function version(p: Preset) {
+  if (p.ref === 'afu') return p.title.split(' · ').at(-1)
+  if (p.form === 'search' && p.archive) return p.row.method.split(' · ')[0] + '档重搜'
+  return formName[p.form]
+}
+const choice = computed({
+  get: () => ({...selection.value,driver:q.driver}),
+  set: v => { selection.value=v; q.driver=v.driver; q.member='' },
+})
+function applies(ids:string[]) {
+  return selection.value.must.every(id=>ids.includes(id)) && !selection.value.omit.some(id=>ids.includes(id))
+}
+const results = computed(() => {
+  const hits = new Map<string, Preset>()
+  const filter = { ...q, group: profile.value?.alias || q.group }
+  for (const p of entries.value) {
+    if (tab.value === '常用档' && !common.value.some(g => g.id === p.group)) continue
+    if (!hits.has(p.ref) && matchesPreset(p, filter) && applies(p.row.members.map(m=>m.id))) hits.set(p.ref, p)
+  }
+  const list = [...hits.values()]
+  if (tab.value === '常用档') list.sort((a,b) =>
+    Number(b.title.includes('综合首选')) - Number(a.title.includes('综合首选')) ||
+    priority(a) - priority(b))
+  return slicePage(list.map(p => variants.value.get(p.ref)?.find(x => x.id === selected[p.ref]) ?? p), page.value)
+})
+const historyRows = computed(() => slicePage(past.value.filter(r => matchesTeam(r,q) && applies(r.members.map(m=>m.id)) && r.id.includes(q.search.trim())),page.value))
+const blockedRows = computed(() => slicePage((catalog.value?.blocked ?? []).filter(r => !q.group || r.group===q.group),page.value))
+const pager = computed(() => archived.value ? historyRows.value : tab.value === '待迁移' ? blockedRows.value : results.value)
+const presentation = computed(() => {
+  const d = detail.value?.check
+  if (!d) return
+  const { team, enemyId, steps } = d.input
+  const cards = buildSquadCards(team, computeTeamStats(team, ENEMY_MAP.get(enemyId)!).members, d.summary.slots)
+  const ult = steps.find(s => ACTION_MAP.get(s.actionId)?.skillType === 'Ultimate')
+  return { cards, groups: buildCompactRotationGroups(d.timeline.events, cards, steps),
+    first: ult ? names(team[ult.slot].characterId!) + ' · 第 ' + (steps.indexOf(ult)+1) + ' 步' : '无' }
+})
+let controller: AbortController | undefined
+function cancel() {
+  controller?.abort()
+  err.value = msg.value = busy.value = ''
+  raw.value = detail.value = undefined
+}
+async function request(id: string, run: (signal: AbortSignal) => Promise<void>) {
+  cancel()
+  const ctrl = controller = new AbortController()
+  busy.value = id
+  try { await run(ctrl.signal) }
+  catch (e) { if (!ctrl.signal.aborted) err.value = e instanceof Error ? e.message : '载入失败，请重试' }
+  finally { if (!ctrl.signal.aborted) busy.value = '' }
+}
+onBeforeUnmount(cancel)
+function go(t: string, group = '') {
+  cancel()
+  selection.value=emptyChoice()
+  tab.value = t
+  Object.assign(q, t === '常用档' && !group ? initialQuery() : clearQuery(), {group})
+  if (t === '历史对照' && !group) q.group = groups.value[0]?.id ?? ''
+  page.value = 1
+}
+watch([q, tab, selection], () => {
+  page.value = 1
+  for (const key in selected) delete selected[key]
+}, { flush:'sync' })
+watch([q, page, tab, selection], () => { if (busy.value !== '目录' && busy.value !== '历史') cancel() }, {flush:'sync'})
+function fetchPast() {
+  past.value = []
+  const g = profile.value
+  if (!archived.value || !g) { if (busy.value === '历史') cancel(); return }
+  void request('历史', async signal => {
+    const data = await historyPage(g,signal)
+    if (!signal.aborted) past.value = data
   })
-  if (!res.ok || !res.headers.get('content-type')?.includes('application/json')) throw new Error('试点数据暂时不可用')
-  return res.json()
 }
-async function loadPage() {
-  listQuery?.abort()
-  itemQuery?.abort()
-  const request = listQuery = new AbortController()
-  failure.value = detailError.value = pending.value = ''
-  loading.value = true
-  detail.value = page.value = undefined
-  const params = new URLSearchParams({ rules })
-  for (const [k, value] of Object.entries(filters)) params.set(k, String(value))
-  try {
-    const data = await fetchJson<TeamPage>('teams?' + params, request.signal)
-    if (request.signal.aborted) return
-    const checked = checkPage(data, rules)
-    if (checked.page !== filters.page || checked.rows.some(r => r.opening !== filters.opening || r.route !== filters.route ||
-        r.seconds !== filters.seconds || filters.driver && filters.driver !== r.members[r.driver].id ||
-        filters.member && !r.members.some(m => m.id === filters.member))) throw new Error('当前条件尚未覆盖')
-    page.value = checked
-  } catch (error) {
-    if (!request.signal.aborted) failure.value = error instanceof Error ? error.message : '试点列表加载失败'
-  } finally {
-    if (!request.signal.aborted) loading.value = false
-  }
+watch([profile,tab], fetchPast)
+function use(p: Preset, action?: 'load'|'save'|'trial'|'default') {
+  if (!action && detail.value?.id === p.id) return cancel()
+  return request(p.id, async signal => {
+    const check = await getPreset(p,signal)
+    if (signal.aborted) return
+    if (!action) { detail.value = { id:p.id,check }; return }
+    await store.usePreset(p,check,action,() => !signal.aborted)
+    if (signal.aborted) return
+    if (action === 'save') msg.value = '已保存独立副本，可在「我的方案」重开。'
+    else window.scrollTo(0,0)
+  })
 }
-watch(() => [filters.route, filters.opening, filters.driver, filters.member, filters.seconds], () => { filters.page = 1 }, { flush: 'sync' })
-watch(filters, loadPage, { immediate: true })
-onBeforeUnmount(() => { listQuery?.abort(); itemQuery?.abort() })
-
-async function select(row: PublicTeam, destination?: RotationDestination) {
-  itemQuery?.abort()
-  const request = itemQuery = new AbortController()
-  detailError.value = ''
-  if (detail.value?.row.key === row.key && !destination) { detail.value = undefined; return }
-  pending.value = row.key
-  try {
-    if (detail.value?.row.key !== row.key) {
-      detail.value = undefined
-      const file = await fetchJson<TeamFile>('team/' + row.key + '.json', request.signal)
-      const checked = await verifyFile(file, row, rules)
-      if (request.signal.aborted) return
-      detail.value = checked
-    }
-    if (destination && detail.value) {
-      store.openTrial(detail.value.input, { title: title(row), source: row.source, driver: row.members[row.driver].id }, destination)
-      window.scrollTo(0, 0)
-    }
-  } catch (error) {
-    if (!request.signal.aborted) detailError.value = error instanceof Error ? error.message : '排轴载入失败'
-  } finally {
-    if (!request.signal.aborted) pending.value = ''
-  }
+function original(id: string, key: string, group?: string) {
+  if (raw.value?.id === id) return cancel()
+  void request(id, async signal => {
+    const record = await getOriginal(key,signal,group,id)
+    if (!signal.aborted) raw.value = {id,record}
+  })
 }
+function link(p: Preset) {
+  const u = new URL(location.pathname,location.origin)
+  u.searchParams.set('preset',p.id)
+  return u.href
+}
+async function start() {
+  await request('目录',async signal => {
+    const data = await getCatalog(signal)
+    if (signal.aborted) return
+    catalog.value = data
+    const url = new URL(location.href)
+    const id = url.searchParams.get('preset')
+    if (!id) return
+    const entry = data.entries.find(p => p.id===id)
+    if (!entry) throw Error('当前包缺少此预设。请切换到对应版本，或清除条件。')
+    url.searchParams.delete('preset')
+    window.history.replaceState(null,'',url)
+    go('全部档案',entry.group)
+    q.search = entry.id
+    await use(entry,'trial')
+  })
+}
+function readShare() {
+  preview.value = undefined
+  void request('分享码',async signal => {
+    const item = await decodeShareCode(code.value.trim(),createDefaultFormulaConfig())
+    if (!signal.aborted) preview.value = item
+  })
+}
+void start()
 </script>
 
 <template>
-  <section class="public-teams" aria-label="公共配队">
-    <div class="card filters">
-      <div class="feed-title">
-        <h2>试点队伍</h2><span class="source">公开预计算</span>
-        <span v-if="page" class="muted">已覆盖 {{ page.scenarios }} 个场景</span>
-      </div>
-      <div class="controls">
-        <div class="segmented" role="group" aria-label="手法选择">
-          <button type="button" :aria-pressed="filters.route === 'regular'" @click="filters.route = 'regular'">常规</button>
-          <button type="button" :aria-pressed="filters.route === 'advanced'" @click="filters.route = 'advanced'">进阶</button>
+  <section class="shelf" aria-label="预设配队与轴">
+    <div class="card controls">
+      <header><h2>预设配队与轴</h2><nav aria-label="目录分区">
+        <button v-for="t in tabs" :key="t" :aria-pressed="t===tab" @click="go(t)">{{ t }}</button>
+      </nav></header>
+      <template v-if="catalog && tab!=='我的方案' && tab!=='试点榜' && tab!=='全配队榜'">
+        <div v-if="!archived && tab!=='待迁移'" class="picks">
+          <button v-for="g in shortcuts" :key="g.id" :aria-pressed="g.id===q.group" @click="go('全部档案',g.id)">{{ g.label.replace(' · 满能','') }}</button>
+          <button v-if="entries.some(p=>p.edition)" @click="go('全部档案');q.search='系列转制'">启示转制</button>
         </div>
-        <div class="segmented" role="group" aria-label="初始充能">
-          <button type="button" :aria-pressed="filters.opening === 100" @click="filters.opening = 100">满能</button>
-          <button type="button" :aria-pressed="filters.opening === 0" @click="filters.opening = 0">零能</button>
-        </div>
-        <label>站场角色<select v-model="filters.driver" class="field-select" aria-label="站场角色">
-          <option value="">不限</option>
-          <option v-for="c in CHARACTERS" :key="c.id" :value="c.id">{{ c.name }}</option>
-        </select></label>
-        <label>包含成员<select v-model="filters.member" class="field-select" aria-label="包含成员">
-          <option value="">不限</option>
-          <option v-for="c in CHARACTERS" :key="c.id" :value="c.id">{{ c.name }}</option>
-        </select></label>
-        <label>时长<select v-model.number="filters.seconds" class="field-select" aria-label="时长">
-          <option v-for="n in [15, 30, 60, 90, 120]" :key="n" :value="n">{{ n }} 秒</option>
-        </select></label>
-        <button type="button" class="btn btn-sm" @click="Object.assign(filters, { driver: '', member: '', seconds: 60, page: 1 })">清除筛选</button>
-      </div>
-      <p class="muted">
-        {{ filters.route === 'regular' ? '常规在本组最高伤害 1% 以内优先少切换、少按键。' : '进阶展示本组已验证的最高伤害，可能需要紧凑衔接。' }}
-        固定战斗时长，四人都出场。历史队伍按本版规则重算，与玩家投稿和本机试算分开。
-      </p>
-    </div>
-
-    <div v-if="loading" class="card muted" role="status">读取试点队伍…</div>
-    <div v-else-if="failure" class="card" role="alert">{{ failure }} <button class="btn btn-sm" @click="loadPage">重新读取</button></div>
-    <div v-else-if="!page?.count" class="card" role="status">当前条件尚未覆盖。试试 60 秒或放宽角色筛选。</div>
-    <template v-else>
-      <div class="list-summary">
-        <strong>团队秒伤 · {{ page.count }} 队</strong>
-        <nav v-if="page.pages > 1" aria-label="试点翻页">
-          <button type="button" class="btn btn-sm" :disabled="page.page <= 1" @click="filters.page--">上一页</button>
-          <span>{{ page.page }} / {{ page.pages }}</span>
-          <button type="button" class="btn btn-sm" :disabled="page.page >= page.pages" @click="filters.page++">下一页</button>
-        </nav>
-      </div>
-      <p v-if="detailError" class="problem" role="alert">{{ detailError }}</p>
-      <article v-for="(row, i) in page.rows" :key="row.key" class="card team">
         <div class="line">
-          <div>
-            <div class="lead">
-              <span class="position">{{ (page.page - 1) * page.pageSize + i + 1 }}</span>
-              <strong>{{ CHARACTER_MAP.get(row.members[row.driver].id)?.name }}站场</strong>
-              <span class="source">{{ row.source }}</span>
-            </div>
-            <div class="metrics"><b>{{ fmt(row.dps) }}</b> DPS</div>
-            <div class="muted">{{ ENEMY_MAP.get(row.enemyId)?.name }} · {{ row.seconds }} 秒</div>
-          </div>
-          <div class="members">
-            <button v-for="(m,index) in row.members" :key="m.id" type="button" class="member"
-              :class="{ driver: index === row.driver }" :title="'只看包含' + CHARACTER_MAP.get(m.id)?.name + '的队伍'"
-              @click="filters.member = filters.member === m.id ? '' : m.id">
-              <img alt="" :src="CHARACTER_MAP.get(m.id)?.avatarUrl" />
-              <span>{{ CHARACTER_MAP.get(m.id)?.name }}<small>P{{ m.potential }} · {{ m.motive ? 'R' + m.refinement : '无动机' }}</small></span>
-            </button>
-          </div>
-          <div class="route">
-            <strong>{{ row.steps }} 步 · 切换 {{ row.switches }} 次</strong>
-            <span class="muted">{{ row.method }} · {{ row.plans }} 条候选</span>
-            <span v-if="page.shared?.includes(row.key)" class="matched">常规与进阶同轴</span>
-          </div>
-          <div class="actions">
-            <RotationLoadButtons @load="select(row, $event)" />
-            <button type="button" class="toggle" :aria-expanded="detail?.row.key === row.key" @click="select(row)">
-              {{ pending === row.key ? '正在复核…' : detail?.row.key === row.key ? '收起详情 ▴' : '查看配装与手法 ▾' }}
-            </button>
-          </div>
+          <select aria-label="档案" :value="q.group" @change="go(tab==='常用档'?'全部档案':tab,($event.target as HTMLSelectElement).value)">
+            <option v-if="!archived" value="">{{ tab==='常用档'?'全部常用档':'全部档案' }}</option>
+            <optgroup v-for="s in distinct(groups.map(g=>g.section))" :key="s" :label="s">
+              <option v-for="g in groups.filter(g=>g.section===s)" :key="g.id" :value="g.id">{{ g.label }}</option>
+            </optgroup>
+          </select>
+          <template v-if="tab!=='待迁移'">
+            <select v-if="!archived" v-model="q.form" aria-label="轴类型"><option value="">全部手法</option><option v-for="(v,k) in formName" :key="k" :value="k">{{ v }}</option></select>
+            <select v-if="!archived" v-model="q.seconds" aria-label="时长"><option value="">全部时长</option><option v-for="n in distinct(entries.map(p=>p.row.seconds)).sort((a,b)=>a-b)" :key="n" :value="String(n)">{{ n }} 秒</option></select>
+            <select v-if="!archived" v-model="q.opening" aria-label="开局"><option value="">全部开局</option><option value="100">满能</option><option value="0">零能</option></select>
+            <input v-model="q.search" type="search" aria-label="搜索" :placeholder="archived?'记录 ID':'角色、名称、预设 ID'" />
+          </template>
+          <button class="btn btn-sm" @click="go(archived||tab==='待迁移'?tab:'全部档案')">清除条件</button>
         </div>
-        <div v-if="detail?.row.key === row.key && presentation" class="expanded">
-          <p>本机重放一致 · 总伤 {{ fmt(row.damage) }} · 直伤 {{ fmt(detail.summary.directDamage) }} · 谐振 {{ fmt(detail.summary.resonanceDamage) }}</p>
-          <RotationPresentation :squad-cards="presentation.cards" :groups="presentation.groups"
-            :total-seconds="row.seconds" :action-count="row.steps" show-build-details />
-        </div>
+        <TeamPicker v-if="tab!=='待迁移'" v-model="choice" :ids="ids"/>
+        <details v-if="tab!=='待迁移'">
+          <summary>更多筛选 · 主控、成员、潜能、动机与目标</summary>
+          <div class="line">
+            <select v-model="q.driver" aria-label="主控"><option value="">全部主控</option><option v-for="id in ids" :key="id" :value="id">{{ names(id) }}</option></select>
+            <select v-model="q.member" aria-label="成员"><option value="">任意成员</option><option v-for="id in ids" :key="id" :value="id">{{ names(id) }}</option></select>
+            <select v-model="q.potential" aria-label="主控潜能"><option value="">主控潜能</option><option v-for="n in 7" :key="n" :value="String(n-1)">P{{ n-1 }}</option></select>
+            <select v-model="q.motive" aria-label="动机"><option value="">全部动机</option><option v-for="id in weapons" :key="id" :value="id">{{ MOTIVE_MAP.get(id)?.name ?? id }}</option></select>
+            <select v-if="!archived" v-model="q.enemy" aria-label="目标"><option value="">全部目标</option><option v-for="id in distinct(entries.map(p=>p.row.enemyId))" :key="id" :value="id">{{ ENEMY_MAP.get(id)?.name }}</option></select>
+          </div>
+        </details>
+        <p v-if="profile">{{ profile.query }} {{ profile.reason }}
+          <button v-if="profile.shard && !archived && tab!=='待迁移'" class="btn btn-sm" @click="go('历史对照',profile.id)">历史原档 · {{ profile.count }}</button>
+        </p>
+      </template>
+    </div>
+    <p v-if="busy" role="status">正在读取并校验…</p>
+    <p v-if="msg" role="status">{{ msg }}</p>
+    <p v-if="err" role="alert" class="failure">{{ err }} <button class="btn" @click="archived?fetchPast():start()">重新读取</button></p>
+    <BoardView v-if="catalog?.board && tab==='全配队榜'" :board="catalog.board"/>
+    <Pilot v-else-if="remote && tab==='试点榜'" />
+    <template v-else-if="tab==='我的方案'">
+      <div class="card line">
+        <input v-model="code" placeholder="粘贴 SP1 分享码" @input="preview=undefined" />
+        <button class="btn" @click="readShare">预览分享码</button>
+        <template v-if="preview">
+          <b>{{ preview.title }} · {{ preview.steps.length }} 步 · {{ preview.dps }} DPS</b>
+          <button class="btn" @click="store.importPlazaRotation(preview)">在排轴中打开</button>
+        </template>
+      </div>
+      <p v-if="!store.savedPlans.value.length">当前浏览器尚无本机方案。可从常用档保存副本。</p>
+      <article v-for="plan in store.savedPlans.value" :key="plan.id" class="card line">
+        <strong>{{ plan.title }}</strong>{{ plan.steps.length }} 步 · {{ plan.dps }} DPS
+        <button class="btn" @click="store.loadSavedPlan(plan)">打开副本</button>
+        <button class="btn btn-sm" @click="store.loadSavedPlan(plan,'build')">编辑配装</button>
+        <button v-if="entries.some(p=>p.id===plan.preset?.id)" class="btn btn-sm" @click="go('全部档案');q.search=plan.preset!.id">查看原预设</button>
       </article>
+    </template>
+    <template v-else-if="catalog">
+      <header>
+        <strong>{{ pager.count }} {{ archived?'条历史记录':tab==='待迁移'?'条待迁移记录':'组预设' }}</strong>
+        <div class="line">
+          <button class="btn btn-sm" :disabled="pager.current===1" @click="page--">上一页</button>
+          {{ pager.current }} / {{ pager.pages }}
+          <button class="btn btn-sm" :disabled="pager.current===pager.pages" @click="page++">下一页</button>
+        </div>
+      </header>
+      <p v-if="!pager.count && !busy && !err" class="card">
+        {{ profile?.shard && !archived ? '本档暂无匹配的可执行手法。可查阅历史原档。' : '筛选无结果。请清除条件或切换档案。' }}
+        <button v-if="catalog.blocked?.some(r=>r.group===q.group)" class="btn" @click="go('待迁移',q.group)">查看待迁移原因</button>
+      </p>
+      <template v-if="archived">
+        <p>仅供历史对照 · 原始分数不参与当前计分。点击记录读取原装备与毫秒轴。</p>
+        <article v-for="r in historyRows.rows" :key="r.id" class="card">
+          <div class="line"><b v-for="(m,i) in r.members" :key="i">{{ i===r.driver?'主控 ':'' }}{{ names(m.id) }} P{{ m.potential }} R{{ m.refinement }}</b>
+            <span>{{ r.steps.join(' / ') }} 步 · 旧版 {{ r.dps.join(' / ') }} DPS</span>
+            <button class="btn btn-sm" @click="original(r.id,r.raw,q.group)">查看原档</button>
+            <button v-if="variants.has(q.group+'/'+r.id)" class="btn" @click="go('全部档案',q.group); q.search=r.id">查看转制</button>
+          </div>
+          <OriginalRecord v-if="raw?.id===r.id" :record="raw.record"/>
+        </article>
+      </template>
+      <template v-else-if="tab==='待迁移'">
+        <article v-for="r in blockedRows.rows" :key="r.id" class="card">
+          <strong>{{ r.title }} · {{ r.steps }} 步</strong>
+          <p>{{ r.members.map(m=>names(m.id)).join(' · ') }}　{{ r.reason }}</p>
+          <button class="btn" @click="original(r.id,r.archive)">查看原档</button>
+          <OriginalRecord v-if="raw?.id===r.id" :record="raw.record"/>
+        </article>
+      </template>
+      <template v-else>
+        <article v-for="p in results.rows" :key="p.ref" class="card squad" :data-preset="p.id">
+          <header><h3>{{ p.title }}</h3><strong class="score">{{ p.row.dps.toLocaleString() }} <small>DPS</small></strong></header>
+          <div class="members">
+            <div v-for="(m,i) in p.row.members" :key="i" class="person" :class="{driver:i===p.row.driver}">
+              <img :src="CHARACTER_MAP.get(m.id)?.avatarUrl" alt=""/>
+              <div><b>{{ names(m.id) }}</b><span>{{ i===p.row.driver?'主控 · ':'' }}P{{ m.potential }} {{ m.motive?'R'+m.refinement:'无动机' }}</span></div>
+            </div>
+          </div>
+          <div class="modes">
+            <button v-for="v in variants.get(p.ref)" :key="v.id" :aria-pressed="p.id===v.id" @click="cancel();selected[p.ref]=v.id">
+              {{ version(v) }}
+            </button>
+            <button v-if="p.archive" @click="original(p.id,p.archive)">原始毫秒轴</button>
+          </div>
+          <p v-if="variants.get(p.ref)!.some(v => v.id!==p.id && v.row.key===p.row.key)">当前轴与同组的其他入口相同。</p>
+          <p v-if="p.edition">启示版本已转换 · 查看「配装与差异」核对原属性。</p>
+          <p v-if="p.form==='search' && p.archive">保留原档配装，已重新搜索动作。</p>
+          <p>{{ ENEMY_MAP.get(p.row.enemyId)?.name }} · {{ p.row.opening?'满能':'零能' }} · {{ p.row.seconds }} 秒 · {{ p.row.steps }} 步 · {{ p.row.switches }} 次切人</p>
+          <p><span class="ok">✓ 回放通过</span>　{{ p.row.source }} · {{ p.row.method }} <span v-if="p.form==='advanced'||(p.form==='search' && p.row.seconds<30)"> · 极限样本，留意切人时点</span></p>
+          <div class="line">
+            <button class="btn primary" @click="use(p,'trial')">试用并看轴</button>
+            <button class="btn" @click="use(p,'load')">载入配装和轴</button>
+            <button class="btn" @click="use(p)">{{ detail?.id===p.id?'收起':'配装与差异' }}</button>
+            <button class="btn btn-sm" @click="use(p,'save')">保存为我的方案</button>
+            <button class="btn btn-sm" @click="use(p,'default')">设为启动默认</button>
+            <a :href="link(p)">直达链接</a>
+          </div>
+          <OriginalRecord v-if="raw?.id===p.id" :record="raw.record"/>
+          <div v-if="detail?.id===p.id && presentation" class="detail">
+            <div v-if="p.edition" class="edition">
+              <strong>{{ names(p.edition.owner) }} · 少年的烦恼</strong>
+              <p>旧版 Lv.60 · 三项研读 → 现版 Lv.1 · 单项研读</p>
+              <p>现版按佩戴者攻击力提供全队重力增伤，最高 12%。旧版效果数值待核实，勿把两版分差当作换装收益。</p>
+              <details><summary>查看映射编号</summary>启示 {{ p.edition.source }} → {{ p.edition.target }} · 效果 {{ p.edition.prior }} → {{ p.edition.current }}</details>
+            </div>
+            <p>{{ p.note }}</p>
+            <p>首大 {{ presentation.first }} · 总伤 {{ p.row.damage.toLocaleString() }} · 直伤 {{ detail.check.summary.directDamage }} · 谐振 {{ detail.check.summary.resonanceDamage }}</p>
+            <RotationPresentation :squad-cards="presentation.cards" :groups="presentation.groups" :total-seconds="p.row.seconds" :action-count="p.row.steps" show-build-details/>
+          </div>
+        </article>
+      </template>
     </template>
   </section>
 </template>
 
 <style scoped>
-.public-teams { display: grid; gap: 12px; font-variant-numeric: tabular-nums; }
-.public-teams > *, .line > * { min-width: 0; }
-.feed-title, .controls, .lead, .list-summary, nav, label, .member { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.feed-title h2, p { margin: 0; }
-.source, .position { padding: 3px 7px; background: var(--accent-soft); color: var(--accent); border-radius: 5px; font-size: 12px; }
-.controls { margin: 15px 0 10px; gap: 12px; }
-.segmented { display: flex; background: var(--bg-subtle); padding: 3px; border-radius: 8px; }
-.segmented button, .toggle, .member { font: inherit; color: inherit; border: none; background: transparent; cursor: pointer; }
-.segmented button { padding: 6px 14px; border-radius: 6px; }
-.segmented button[aria-pressed=true] { background: var(--bg-surface); color: var(--accent); box-shadow: var(--shadow-sm); font-weight: 600; }
-label { gap: 5px; }
-.muted { font-size: 12px; color: var(--text-secondary); line-height: 1.6; }
-.list-summary { justify-content: space-between; padding: 0 3px; }
-.line { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(430px, 2.5fr) minmax(145px, .85fr) auto; align-items: center; gap: 16px; }
-.lead { gap: 6px; }
-.metrics { margin: 4px 0; color: var(--accent); font-weight: 600; font-size: 12px; }
-.metrics b { font-size: 26px; letter-spacing: -.5px; }
-.members { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
-.member { flex-direction: column; padding: 5px 0; gap: 5px; text-align: center; font-size: 13px; line-height: 1.4; border-radius: 8px; }
-.member:hover { background: var(--bg-hover); }
-.member img { height: 48px; width: 48px; border-radius: 10px; object-fit: cover; background: var(--bg-subtle); }
-.member.driver img { box-shadow: 0 0 0 2px var(--gold); }
-.member small { display: block; color: var(--text-secondary); }
-.route, .actions { display: grid; gap: 6px; }
-.matched { color: var(--success); font-size: 12px; }
-.toggle { color: var(--accent); font-size: 13px; padding: 4px; }
-.toggle:hover { text-decoration: underline; }
-.problem { color: var(--danger); }
-.expanded { border-top: 1px solid var(--border-subtle); margin-top: 16px; padding-top: 14px; }
-.expanded p { margin-bottom: 12px; }
-@media (max-width: 1150px) {
-  .line { grid-template-columns: 1fr 1fr; }
-  .members, .actions { grid-column: 1 / -1; }
-  .route { grid-area: 1 / 2; text-align: right; }
-  .actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; }
-}
-@media (max-width: 620px) {
-  .controls { gap: 10px; }
-  label { display: grid; flex: 1; }
-  label select { min-width: 72px; max-width: 100%; width: 100%; }
-  .line { gap: 10px; }
-  .member { font-size: 12px; }
-  .member img { width: 40px; height: 40px; }
-  .actions { justify-content: center; }
+.shelf,.squad,.controls { display:grid; gap:12px; grid-template-columns:minmax(0,1fr); min-width:0 }
+.card { padding:16px; min-width:0 }
+header,.line,.picks,nav,.modes,.person {display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+header {justify-content:space-between}
+h2,h3,p {margin:0}
+h2 {font-size:20px}
+h3,.score {font-size:18px}
+.score,.ok,a,summary,.driver b {color:var(--accent)}
+p,.person span,summary,.line,a,small {font-size:13px;line-height:1.5}
+p,.person span {color:var(--text-secondary);overflow-wrap:anywhere}
+p[role=alert] {color:var(--danger)}
+.failure {position:sticky;top:108px;z-index:4;background:var(--bg-surface);padding:10px;border-radius:8px;box-shadow:var(--shadow-sm)}
+nav,.modes {background:var(--bg-subtle);border-radius:10px;padding:4px;gap:3px;width:fit-content}
+nav button,.modes button,.picks button {padding:7px 12px;font-size:13px;border-radius:7px;border:none;color:inherit;cursor:pointer;background:transparent;font-family:inherit}
+nav button[aria-pressed=true],.modes button[aria-pressed=true] {background:var(--bg-surface);color:var(--accent);box-shadow:var(--shadow-sm);font-weight:600}
+.picks button[aria-pressed=true] {box-shadow: inset 0 0 0 1px var(--accent);background:var(--accent-soft);color:var(--accent)}
+.picks button {background:var(--bg-subtle)}
+.primary {background:var(--accent);color:white;font-weight:600}
+button:not(:disabled):hover {box-shadow:inset 0 0 0 1px var(--accent)}
+select,input {border:1px solid var(--border-subtle);background:var(--bg-subtle);border-radius:8px;padding:7px 9px;min-width:0;max-width:100%;font-size:13px;color:inherit}
+input {flex:1;min-width:140px}
+summary {cursor:pointer}
+details .line {margin-top:8px}
+.members {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.person {background:var(--bg-subtle);border-radius:10px;padding:8px;font-size:14px}
+.driver {background:var(--accent-soft);box-shadow:inset 0 0 0 1px var(--accent)}
+.person span {display:block;font-variant-numeric:tabular-nums}
+.person img {width:50px;height:50px;object-fit:cover;border-radius:9px}
+.edition {padding:12px;background:var(--accent-soft);border-radius:10px;line-height:1.8}
+.detail {display:grid;grid-template-columns:minmax(0,1fr);gap:10px;overflow:auto}
+@media(max-width:760px){
+  .members {grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+  .card {padding:11px}
+  .person {gap:4px;padding:5px;font-size:13px}
+  .person span {font-size:11px}
+  .person img {width:36px;height:36px}
+  nav button,.modes button,.picks button {font-size:12px;padding:6px 8px}
+  .line select {flex:1 0 38%}
+  .line select:first-child {flex-basis:100%}
+  .line input {min-width:110px}
+  .picks {gap:5px}
+  h3,.score {font-size:15px}
+  nav {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%}
+  nav button {padding:6px}
+  .controls {gap:8px}
+  .modes {max-width:100%}
+  .modes button {font-size:11px;padding:6px}
+  .squad {gap:8px}
 }
 </style>
