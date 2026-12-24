@@ -13,6 +13,8 @@ const notesOpen = ref(false)
 type PageModule = { default: Component }
 
 const pageLoaders = {
+  support: () => import('./components/SupportView.vue'),
+  growth: () => import('./components/GrowthView.vue'),
   teams: publicTeamsEnabled ? () => import('./components/PublicTeamsView.vue') : () => import('./components/PlazaView.vue'),
   plaza: () => import('./components/PlazaView.vue'),
   optimizer: () => import('./components/OptimizerPage.vue'),
@@ -75,6 +77,8 @@ function loadPage(page: NavPage) {
 
 const pages = {
   plaza: loadPage('plaza'),
+  support: loadPage('support'),
+  growth: loadPage('growth'),
   teams: loadPage('teams'),
   optimizer: loadPage('optimizer'),
   build: loadPage('build'),
@@ -87,13 +91,15 @@ const PublishPlazaModal = canPublish
   ? defineAsyncComponent(() => import('./components/PublishPlazaModal.vue'))
   : null
 onMounted(() => { void refreshPublications() })
-const TrialBar = publicTeamsEnabled ? defineAsyncComponent(() => import('./components/TrialBar.vue')) : null
+const TrialBar = defineAsyncComponent(() => import('./components/TrialBar.vue'))
 const SettingsModal = defineAsyncComponent(() => import('./components/SettingsModal.vue'))
 const MechanicsNotesDialog = defineAsyncComponent(() => import('./components/MechanicsNotesDialog.vue'))
 
 const navItems: Array<{ id: NavPage; label: string }> = [
   { id: 'plaza', label: '轴广场' },
   ...(publicTeamsEnabled ? [{ id: 'teams' as const, label: '公共配队' }] : []),
+  ...(publicTeamsEnabled ? [{ id:'support' as const, label:'辅助榜' }] : []),
+  { id: 'growth',label:'角色养成' },
   { id: 'optimizer', label: '仓库与寻优' },
   { id: 'build', label: '配装工作台' },
   { id: 'timeline', label: '排轴时间轴' },

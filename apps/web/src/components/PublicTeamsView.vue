@@ -56,6 +56,7 @@ function priority(p: Preset) {
   return i < 0 ? shortcuts.value.length : i
 }
 function version(p: Preset) {
+  if (p.variant) return p.variant
   if (p.ref === 'afu') return p.title.split(' · ').at(-1)
   if (p.form === 'search' && p.archive) return p.row.method.split(' · ')[0] + '档重搜'
   return formName[p.form]
@@ -160,6 +161,7 @@ async function start() {
     if (signal.aborted) return
     catalog.value = data
     const url = new URL(location.href)
+    if(data.board && url.searchParams.has('board')){go('全配队榜');url.searchParams.delete('board');return}
     const id = url.searchParams.get('preset')
     if (!id) return
     const entry = data.entries.find(p => p.id===id)
@@ -290,11 +292,11 @@ void start()
             <button v-for="v in variants.get(p.ref)" :key="v.id" :aria-pressed="p.id===v.id" @click="cancel();selected[p.ref]=v.id">
               {{ version(v) }}
             </button>
-            <button v-if="p.archive" @click="original(p.id,p.archive)">原始毫秒轴</button>
+            <button v-if="p.archive" @click="original(p.id,p.archive)">V5 原装原轴</button>
           </div>
           <p v-if="variants.get(p.ref)!.some(v => v.id!==p.id && v.row.key===p.row.key)">当前轴与同组的其他入口相同。</p>
           <p v-if="p.edition">启示版本已转换 · 查看「配装与差异」核对原属性。</p>
-          <p v-if="p.form==='search' && p.archive">保留原档配装，已重新搜索动作。</p>
+          <p v-if="p.form==='search' && p.archive && !p.variant">保留原档配装，已重新搜索动作。</p>
           <p>{{ ENEMY_MAP.get(p.row.enemyId)?.name }} · {{ p.row.opening?'满能':'零能' }} · {{ p.row.seconds }} 秒 · {{ p.row.steps }} 步 · {{ p.row.switches }} 次切人</p>
           <p><span class="ok">✓ 回放通过</span>　{{ p.row.source }} · {{ p.row.method }} <span v-if="p.form==='advanced'||(p.form==='search' && p.row.seconds<30)"> · 极限样本，留意切人时点</span></p>
           <div class="line">

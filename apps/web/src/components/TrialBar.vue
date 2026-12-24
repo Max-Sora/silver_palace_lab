@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { publicTeamsEnabled } from '../composables/workspaceNavigation'
 import { computed, ref } from 'vue'
 import { CHARACTER_MAP } from '@sp-lab/engine'
 import { useLabStore } from '../composables/useLabStore'
@@ -41,7 +42,7 @@ const opening = computed(() => {
 <template>
   <aside class="trial-bar" aria-label="工作区试算">
     <div class="context">
-      <button class="btn btn-sm" @click="activePage = 'teams'">预设配队与轴</button>
+      <button v-if="publicTeamsEnabled" class="btn btn-sm" @click="activePage = 'teams'">预设配队与轴</button>
       <span v-if="driver">主控 · {{ CHARACTER_MAP.get(driver)?.name }}</span>
       <strong v-if="trial || share">{{ trial ? '试用中' : '本机试算' }}</strong>
       <span v-if="trial">{{ trial.source }}</span>

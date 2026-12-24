@@ -357,7 +357,10 @@ export function rankLoadoutForSlot(params: {
     copies.push(copy)
     ownedByRevelation.set(copy.revelationId, copies)
   }
-  const revIds = params.bookPool === 'owned' ? [...ownedByRevelation.keys()] : REVELATIONS.flatMap(({ id }) => {
+  // Separate the multi-stat archive from the native one-stat pool. Never spend a
+  // three-slot study budget on a native edition or auto-promote owned items.
+  const archivePool = currentBook?.substats.length === 3 && currentBook.rarity === 5
+  const revIds = params.bookPool === 'owned' ? [...ownedByRevelation.keys()] : archivePool ? [...REVELATION_MAP.values()].filter(r=>r.rarity===5 && r.substats.length===3).map(r=>r.id) : REVELATIONS.flatMap(({ id }) => {
     const variant = getStandardRevelation(id, currentRarity)
     return variant ? [variant.id] : []
   })

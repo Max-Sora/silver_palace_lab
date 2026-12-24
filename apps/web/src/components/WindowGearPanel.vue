@@ -4,15 +4,17 @@ import {
   ACTION_MAP, CHARACTER_MAP, MOTIVE_MAP, REVELATION_MAP, SUIT_MAP, CATALYST_MAP,
   getMotiveRefinement, getEquippedGear, getRevelationResearchEffects, computeTeamCatalystPower,
   getTeamCatalystPowerLimit, gearChoices, gearIssue, growthChoices, rankWindowGear, withGear,
-  evaluateGear, optimizeWindowGear, measureInputs,
+  evaluateGear, optimizeWindowGear, measureInputs, shortlistGear,
   type CharacterLoadoutRankingResult, type GearChoice, type GearScope,
   type EquipmentReplay, type JointRequest, type JointResult, type WindowGearInput, type TeamMemberBuild,
 } from '@sp-lab/engine'
 import { useLabStore } from '../composables/useLabStore'
-import { callWorker } from '../workers/engineClient'
+import {gearTask as callWorker,timing} from '../storage/gearCache'
+import {bookSource} from '../storage/legacyEquipment'
+import sources from '../data/release-motive-sources.json'
 import LoadoutRankComparison from './LoadoutRankComparison.vue'
 
-const props = defineProps<{ slot: number; focusGear?: 'motive' | 'suit' | 'book' }>()
+const props = defineProps<{ slot: number; focusGear?: 'motive' | 'suit' | 'book'; query?:string }>()
 const store = useLabStore()
 const tabs = { motive: '动机', suit: '行装', book: '启示', note: '附记', growth: '养成' }
 type Tab = keyof typeof tabs
@@ -30,6 +32,17 @@ const selected = ref('')
 const compareEl = ref<HTMLElement>()
 const panel = ref<HTMLElement>()
 const all = ref(false)
+const search=ref(props.query??''),cap=ref(5),noSig=ref(false),mixed=ref(false)
+const selectedIds=ref<string[]>([])
+function favorites():string[]{try{const a=JSON.parse(localStorage.getItem('sp-pins')||'[]');return Array.isArray(a)?a:[]}catch{return []}}
+const pins=ref(favorites())
+function pin(id:string){pins.value=pins.value.includes(id)?pins.value.filter(k=>k!==id):[id,...pins.value];try{localStorage.setItem('sp-pins',JSON.stringify(pins.value))}catch{}}
+function mark(id:string){selectedIds.value=selectedIds.value.includes(id)?selectedIds.value.filter(k=>k!==id):[...selectedIds.value,id].slice(-5)}
+const perfLabel=ref('')
+function motiveSource(id?:string|null){
+ const keys=(sources.sources as Record<string,string[]>)[id??'']??[]
+ return keys.map(k=>{const a=(sources.methods as Record<string,{category:string;label?:string}>)[k];return a.label??a.category}).join(' / ')||'获取方式待核实'
+}
 let version = 0
 
 const q = computed<WindowGearInput>(() => {
@@ -59,10 +72,26 @@ const fixedBase = computed(() => evaluateGear(q.value, base))
 const planned = computed(() => results.value?.rows.filter(r => r.choice.kind !== 'current')
   .sort((a, b) => (b.planned.score?.totalDamage ?? -1) - (a.planned.score?.totalDamage ?? -1)) ?? [])
 const choices = computed(() => mode.value === 'fixed' ? set.value : planned.value.map(r => r.choice))
-const visible = computed(() => all.value ? choices.value : choices.value.slice(0, 6))
+const signature=computed(()=>({1001:'12051001',1002:'12051001',1501:'12053001'} as Record<string,string>)[current.value.characterId!])
+const allowed=(c:GearChoice)=>!c.patch.motiveId||((MOTIVE_MAP.get(c.patch.motiveId)?.rarity??9)<=cap.value&&(!noSig.value||signature.value!==c.patch.motiveId))
+// Preserve event-dependent candidates whose value is missed by ranking only the held rotation.
+function priority(c:GearChoice){
+  if(c.kind==='book'){
+    const id=REVELATION_MAP.get(c.patch.revelationId??'')?.affixId
+    return id===9191&&actor.value.element==='重力'&&q.value.input.steps.some(s=>s.slot===props.slot&&ACTION_MAP.get(s.actionId)?.skillType==='ChainSkill')
+  }
+  return false
+}
+const matched=computed(()=>choices.value.filter(c=>mode.value!=='fixed'||(allowed(c)&&(mixed.value||c.kind!=='mixed'||search.value)&&
+ [c.id,c.label,c.patch.motiveId,c.patch.revelationId,c.patch.gearIds?.join(' '),c.label.replace('莫戈','摩戈')].join(' ').toLowerCase().includes(search.value.trim().toLowerCase())))
+ .sort((a,b)=>Number(pins.value.includes(b.id))-Number(pins.value.includes(a.id))||Number(priority(b))-Number(priority(a))))
+const visible=computed(()=>all.value||search.value?matched.value:matched.value.slice(0,6))
+const picked=computed(()=>pool.value.filter(c=>selectedIds.value.includes(c.id)&&!c.blocked&&allowed(c)))
+const summary=computed(()=>({legal:matched.value.filter(c=>!c.blocked).length,ran:matched.value.filter(c=>!c.blocked&&c.quickDps!=null).length}))
+watch([search,mixed,cap,noSig],()=>{selected.value='';all.value=false})
 const activeChoice = computed(() => {
-  const list = [...choices.value, ...pool.value]
-  return list.find(c => c.id === selected.value) ?? choices.value.find(c => !c.blocked) ?? base
+  const list = matched.value
+  return list.find(c => c.id === selected.value) ?? matched.value.find(c => !c.blocked) ?? base
 })
 const headToHead = computed(() => results.value?.rows.find(r => r.choice.id === activeChoice.value.id))
 const fixed = computed(() => headToHead.value?.fixed ?? evaluateGear(q.value, activeChoice.value))
@@ -107,7 +136,7 @@ function detail(b: TeamMemberBuild) {
   return {
     motive: m ? `${m.name} · ${m.profession} · ${m.rarity}★ · Lv.${b.motiveLevel ?? 80} R${b.motiveRefinement}` : '无动机',
     effects: m && getMotiveRefinement(m, b.motiveRefinement)?.desc,
-    book: book ? `${book.name} · ${book.rarity}★ · 研读 ${b.revelationStudyLevels[0]}` : '无启示',
+    book: book ? `${book.name} · ${book.rarity}★ · Lv.${book.level} · 研读 ${b.revelationStudyLevels.slice(0,book.substats.length).join('/')}` : '无启示',
     passive: book?.passiveText,
     suit: suit?.name ?? (pieces.length ? '混搭' : '无行装'),
     parts: pieces.map(p => `${p.name} ${p.rarity}★ Lv.${p.level} +${p.refinement}`).join(' / '),
@@ -147,6 +176,7 @@ function select(c: GearChoice) {
   nextTick(() => compareEl.value?.scrollIntoView({ block: 'nearest' }))
 }
 function chooseTab(t: Tab) {
+  search.value=''
   tab.value = t
   mode.value = 'fixed'
   selected.value = ''
@@ -156,6 +186,8 @@ function chooseTab(t: Tab) {
 async function refresh() {
   const n = ++version
   ranking.value = results.value = undefined
+  selectedIds.value=[]
+  const then=performance.now(),hit=timing.hits
   mode.value = 'fixed'
   selected.value = error.value = busy.value = ''
   all.value = false
@@ -168,6 +200,7 @@ async function refresh() {
     const rank = await callWorker('window_loadout', data, () => rankWindowGear(data))
     if (n !== version) return
     if (rank.baselineDps !== metric(fixedBase.value)) throw new Error('基准不一致，请重新载入')
+    perfLabel.value=(timing.hits>hit?'缓存命中':'候选实算')+' · '+Math.round(performance.now()-then)+' ms'
     ranking.value = rank
   } catch (err) { if (n === version) error.value = reason(err) }
   finally { if (n === version) busy.value = '' }
@@ -176,16 +209,20 @@ watch(() => JSON.stringify(q.value), refresh, { immediate: true })
 watch(() => props.focusGear, k => chooseTab(k ?? 'motive'))
 onMounted(scrollHead)
 
-async function joint(only?: GearChoice) {
+async function joint(only?: GearChoice,forced=false) {
   if (busy.value || !ranking.value) return
   const n = ++version
   error.value = feedback.value = ''
   busy.value = '重新搜索原装和候选手法…'
-  const request: JointRequest = { ...q.value, budget: budget.value, rounds: 2, seed: 103,
-    choices: only ? [only] : undefined, catalysts: !only && includeCatalysts.value }
+  const include=pool.value.filter(c=>!c.blocked&&allowed(c)&&priority(c)).map(c=>c.id)
+  const request: JointRequest = { ...q.value, include, budget: budget.value, rounds: 2, seed: 103,
+    choices: only ? [only] : forced?picked.value:undefined, catalysts: !only && includeCatalysts.value }
   const rank = ranking.value
   try {
+    const then=performance.now(),hit=timing.hits
+    if(!request.choices&&(noSig.value||cap.value<5))request.choices=shortlistGear(q.value,pool.value.filter(allowed),include).filter(c=>c.kind!=='current'&&allowed(c))
     const res = await callWorker<JointResult>('window_gear', { request, rank }, () => optimizeWindowGear(request, rank))
+    if(n===version)perfLabel.value=(timing.hits>hit?'缓存命中':'联动实算')+' · '+Math.round(performance.now()-then)+' ms'
     if (n !== version) return
     results.value = res
     mode.value = 'joint'
@@ -271,11 +308,22 @@ async function saveCopy() {
       </div>
     </header>
     <div v-if="error" class="problem" role="alert">{{ error }} <button class="btn btn-sm" @click="refresh">重新检查</button></div>
-    <div v-if="busy" role="status" class="pending">{{ busy }} <progress /></div>
+    <div v-if="busy" role="status" class="pending">{{ busy }} <progress /><button v-if="ranking" class="btn btn-sm" @click="version++;busy=''">取消本次结果</button></div>
     <template v-if="ranking">
       <div v-if="mode === 'fixed'" class="row category">
         <button v-for="(name, k) of tabs" :key="k" class="btn btn-sm" :aria-pressed="tab === k" :disabled="!!busy" @click="chooseTab(k)">{{ name }}</button>
         <button v-if="rapid" class="btn btn-sm" :disabled="!!busy" @click="select(rapid)">快速推荐组合</button>
+      </div>
+      <div v-if="mode==='fixed'" class="quicktools">
+        <input type="search" placeholder="装备名或 ID" aria-label="检索换装" v-model="search">
+        <template v-if="tab==='motive'"><select v-model.number="cap" aria-label="动机上限"><option :value="5">全部动机</option><option :value="4">≤ 4★</option><option :value="3">≤ 3★</option></select>
+        <label v-if="signature"><input v-model="noSig" type="checkbox"> 排除本人专属</label></template>
+        <label v-if="tab==='suit'"><input type="checkbox" v-model="mixed"> 含散件混搭</label>
+        <button v-if="activeChoice!==base&&tab!=='growth'" @click="pin(activeChoice.id)">{{pins.includes(activeChoice.id)?'取消置顶':'收藏置顶'}}</button>
+        <button v-if="activeChoice!==base&&tab!=='growth'" :disabled="!!activeChoice.blocked" @click="mark(activeChoice.id)">{{selectedIds.includes(activeChoice.id)?'移出对照':'加入对照'}}</button>
+        <button :disabled="!!busy||!picked.length" @click="joint(undefined,true)">强制重排 {{picked.length}} / 5</button>
+        <small v-if="priority(activeChoice)">含重力奇袭，保留触发型候选参加重排</small>
+        <small>本类 {{choices.length}} · 匹配 {{matched.length}} · 可用 {{summary.legal}} · 原轴有分 {{summary.ran}} · {{perfLabel}}</small>
       </div>
       <p v-if="mode === 'fixed'" class="sub">{{ ranking.motives.length }} 件动机 · {{ ranking.suits.length }} 项行装 ·
         {{ ranking.revelations.length }} 本启示 · {{ ranking.researchNotes.length }} 项附记。灰色项注明限制。</p>
@@ -343,7 +391,7 @@ async function saveCopy() {
           <p v-if="activeChoice.catalysts" v-for="m in alternative" :key="m.slot">
             {{ CHARACTER_MAP.get(m.characterId!)?.name }} · {{ m.catalystIds?.map(i => CATALYST_MAP.get(i)?.name).join(' / ') || '无催化剂' }}
           </p>
-          <small>来源为本版原生装备目录，获取地点未核实。动机限同身份，整队检查独占、前置和功率。{{ reportMode }}。</small>
+          <small>候选动机 · {{motiveSource(edited.motiveId)}}<br>候选启示 · {{bookSource(edited.revelationId)}}<br>{{reportMode}}</small>
         </details>
         <details>
           <summary>伤害拆解、首大与增益覆盖</summary>
@@ -376,7 +424,7 @@ async function saveCopy() {
         </details>
       </section>
 
-      <p v-if="!choices.length" class="sub">当前条件没有可用替代。请检查持有、槽位与养成上限。</p>
+      <p v-if="!matched.length" class="sub">当前条件没有可用替代。请检查持有、槽位与养成上限。</p>
       <div class="choices">
         <button v-for="c in visible" :key="c.id" type="button" class="gear-choice" :disabled="!!busy" @click="select(c)"
           :aria-pressed="activeChoice.id === c.id" :class="{ excluded: !!c.blocked }">
@@ -387,8 +435,8 @@ async function saveCopy() {
           <small v-if="entryDps(c) != null" :class="entryDps(c)! >= benchmark! ? 'gain' : 'loss'">{{ delta(entryDps(c), benchmark) }}</small>
         </button>
       </div>
-      <button v-if="choices.length > 6" class="btn btn-sm show-all" @click="all = !all">
-        {{ all ? '收起' : '查看全部 ' + choices.length + ' 项' }}
+      <button v-if="matched.length > 6 && !search" class="btn btn-sm show-all" @click="all = !all">
+        {{ all ? '收起' : '查看全部 ' + matched.length + ' 项' }}
       </button>
     </template>
   </section>

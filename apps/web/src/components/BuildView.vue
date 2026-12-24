@@ -48,7 +48,9 @@ import PanelStatDialog, { type PanelMetric } from './PanelStatDialog.vue'
 import RevelationResearchEditor from './RevelationResearchEditor.vue'
 
 const store = useLabStore()
-const activeSlot = ref(Math.max(0, store.team.value.findIndex(m => m.characterId === store.trial.value?.driver)))
+import {workSlot,focusBuild} from '../composables/workspaceNavigation'
+const activeSlot = ref(workSlot.value??Math.max(0, store.team.value.findIndex(m => m.characterId === store.preferredDriver.value)))
+workSlot.value=null
 const focusGear = ref<'motive' | 'suit' | 'book'>('motive')
 function inspectGear(kind: typeof focusGear.value) {
   focusGear.value = kind
@@ -62,7 +64,8 @@ const reactorElemFilter = ref<string>('全部')
 const draggedCatalyst = ref<string | null>(null)
 const catalystOptimizerRunning = ref(false)
 const catalystOptimizerStatus = ref('')
-const showLoadoutRank = ref(false)
+const showLoadoutRank = ref(!!focusBuild.value)
+if(focusBuild.value){inspectGear(focusBuild.value);focusBuild.value=null}
 const exportModalOpen = ref(false)
 const comparisonOpen = ref(false)
 const selectedMetric = ref<PanelMetric | null>(null)
@@ -933,11 +936,15 @@ function clearAllTeamCatalysts() {
             :disabled="!currentChar"
             @click="showLoadoutRank = !showLoadoutRank"
           >
-            {{ showLoadoutRank ? '返回配装编辑' : store.windowTicks.value && publicTeamsEnabled ? '配装对比与优化' : '🏆 单角色择优与排行' }}
+            {{ showLoadoutRank ? '返回配装编辑' : store.windowTicks.value ? '配装对比与优化' : '🏆 单角色择优与排行' }}
           </button>
         </div>
       </div>
 
+      <div v-if="currentChar" class="actions" style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-sm" @click="workSlot=activeSlot;store.activePage.value='growth'">养成收益</button>
+        <button v-if="publicTeamsEnabled" class="btn btn-sm" @click="workSlot=activeSlot;store.activePage.value='support'">换队友</button>
+      </div>
       <LoadoutRankPanel v-if="showLoadoutRank && currentChar" :slot-index="activeSlot" :focus-gear="focusGear" />
 
       <div v-else class="editor-sections">
@@ -1011,7 +1018,7 @@ function clearAllTeamCatalysts() {
               <AssetPicker
                 :model-value="currentMember.motiveId"
                 :options="motivePickerOptions"
-                :inspect-label="publicTeamsEnabled && store.windowTicks.value ? '查看动机效果与替代' : undefined"
+                :inspect-label="store.windowTicks.value ? '查看动机效果与替代' : undefined"
                 @inspect="inspectGear('motive')"
                 placeholder="选择同身份动机"
                 @update:model-value="changeMotive"
@@ -1039,7 +1046,7 @@ function clearAllTeamCatalysts() {
                 <AssetPicker
                   :model-value="currentSuitId"
                   :options="suitPickerOptions"
-                :inspect-label="publicTeamsEnabled && store.windowTicks.value ? '查看行装效果与替代' : undefined"
+                :inspect-label="store.windowTicks.value ? '查看行装效果与替代' : undefined"
                 @inspect="inspectGear('suit')"
                   placeholder="选择整套行装"
                   multiline-sublabel
@@ -1113,7 +1120,7 @@ function clearAllTeamCatalysts() {
                 <AssetPicker
                   :model-value="currentRev?.familyId ?? null"
                   :options="revelationPickerOptions"
-                :inspect-label="publicTeamsEnabled && store.windowTicks.value ? '查看启示效果与替代' : undefined"
+                :inspect-label="store.windowTicks.value ? '查看启示效果与替代' : undefined"
                 @inspect="inspectGear('book')"
                   placeholder="选择 5 号位启示"
                   @update:model-value="selectRevelation"

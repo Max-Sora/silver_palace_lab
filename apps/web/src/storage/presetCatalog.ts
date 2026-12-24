@@ -17,6 +17,7 @@ export interface Preset {
   row: PublicTeam
   /** Compact summary of the V5 origin. Raw keys are separate and never imported as a V6 score. */
   edition?: { source: number; target: string; prior: number; current: number; owner: string }
+  variant?: string
   archive?: string
   history?: string
 }
@@ -30,7 +31,9 @@ export interface Profile {
   count?: number
   reason?: string
 }
+export interface FindingSample {id:string;title:string;p:number;start:number;choices:Record<string,[string,number]>}
 export interface Catalog {
+  findings?:Record<string,FindingSample[]>
   rules: string
   schema: 1
   groups: Profile[]

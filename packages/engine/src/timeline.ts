@@ -1,3 +1,4 @@
+import {excluded} from './ablation'
 import { cancelActionTail } from './actionHitSelection'
 import {
   CYNTHIA_GROUND_ENHANCED, CYNTHIA_LEAP, CYNTHIA_LEAP_CONTINUE, isCynthiaAirborneLeap, isCynthiaContinuation, isCynthiaLeap,
@@ -677,6 +678,12 @@ function simulateTimelinePass(
     for (let pulse = first; pulse <= last; pulse += 10) pendingCheckpoints.add(pulse)
   }
   const registerBuff = (buff: RuntimeBuff, tick: number) => {
+    if(excluded(buff.sourceSlot,buff.id)){
+      // Enemy-side debuffs affect the target globally. Preserve self buffs and actions.
+      if(buff.effects.targetDamageTakenPct || buff.effects.targetResReduction)return
+      if(buff.targetSlot==='team')buff={...buff,targetSlot:buff.sourceSlot}
+      else if(buff.targetSlot!==buff.sourceSlot)return
+    }
     if (buff.effects.targetDamageTakenPct || buff.effects.targetResReduction) {
       const previous = [...targetDebuffs].reverse().find((entry) => entry.id === buff.id && entry.sourceSlot === buff.sourceSlot)
       if (previous && previous.endTick > buff.startTick) previous.endTick = buff.startTick

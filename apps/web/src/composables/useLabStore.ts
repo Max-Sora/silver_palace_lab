@@ -287,7 +287,7 @@ function endTrial(destination?: NavPage) {
 
 // Never persist an ephemeral trial over the player's draft, even when navigating via the main tabs.
 watch(activePage, page => {
-  if (trial.value && page !== 'build' && page !== 'timeline') endTrial()
+  if (trial.value && page !== 'build' && page !== 'timeline' && page!=='growth' && page!=='support') endTrial()
 }, { flush: 'sync' })
 
 const initialized = ref(false)
@@ -380,7 +380,6 @@ export function useLabStore() {
   }
 
   function openTrial(input: ReviewInput, info: NonNullable<typeof trial.value>, destination: 'build' | 'timeline') {
-    if (!publicTeamsEnabled) throw new Error('试点未启用')
     const config = createDefaultFormulaConfig()
     const checked = reviewRotation(input, config)
     if (!input.rotationSettings.battleWindowTicks) {

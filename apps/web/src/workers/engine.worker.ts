@@ -1,3 +1,4 @@
+import '../storage/legacyEquipment'
 import {
   ENEMY_MAP,
   getDefaultEnemy,

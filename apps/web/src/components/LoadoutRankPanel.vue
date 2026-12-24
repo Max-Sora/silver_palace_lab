@@ -3,7 +3,6 @@ import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { GEAR_SLOTS, equipGear, formatGearAttribute, getEquippedGear, getRevelationResearchEffects } from '@sp-lab/engine'
 import type { CharacterLoadoutRankingResult, RevelationRankItem, RevelationResearchRankItem, SuitRankItem, TeamMemberBuild } from '@sp-lab/engine'
 import { useLabStore } from '../composables/useLabStore'
-import { publicTeamsEnabled } from '../composables/workspaceNavigation'
 import LoadoutRankComparison from './LoadoutRankComparison.vue'
 
 const props = defineProps<{
@@ -12,7 +11,16 @@ const props = defineProps<{
 }>()
 
 const store = useLabStore()
-const WindowGearPanel = publicTeamsEnabled ? defineAsyncComponent(() => import('./WindowGearPanel.vue')) : null
+const WindowGearPanel = defineAsyncComponent(() => import('./WindowGearPanel.vue'))
+const conversionError=ref('')
+async function convertWindow(){
+ if(!window.confirm('将当前目标和初始资源保留在新副本，切换为 60 秒固定战斗窗（处决停表）。同意转换？'))return
+ try{
+  const saved=await store.saveCurrentPlan('转换副本 · '+store.planTitle.value,store.planNote.value,true)
+  store.loadSavedPlan(saved,'build')
+  store.changeWindow(600)
+ }catch(e){conversionError.value=String(e)}
+}
 const windowEnabled = computed(() => !!(WindowGearPanel && store.windowTicks.value))
 const rankTab = ref<'motives' | 'suits' | 'revelations' | 'researchNotes'>('motives')
 const loading = ref(false)
@@ -119,11 +127,11 @@ watch(
 <template>
   <WindowGearPanel v-if="windowEnabled && WindowGearPanel" :slot="slotIndex" :focus-gear="focusGear" />
   <div v-else class="rank-panel">
-    <div v-if="publicTeamsEnabled && store.steps.value.length" class="joint-offer">
-      <span>当前为原生目标。可保留原操作，在固定 60 秒中试算。</span>
-      <button type="button" class="btn btn-sm" @click="store.changeWindow(600)">配装与手法一起优化</button>
+    <div v-if="store.steps.value.length" class="joint-offer">
+      <span>保留操作与开局，切换为固定战斗 60 秒，处决停表。可撤销。</span>
+      <button type="button" class="btn btn-sm" @click="convertWindow">配装与手法一起优化</button>
     </div>
-    <div class="rank-top-bar">
+    <p v-if="conversionError" role="alert">{{ conversionError }}</p><div class="rank-top-bar">
       <div class="rank-tabs">
         <button
           type="button"

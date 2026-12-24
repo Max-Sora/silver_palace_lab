@@ -1,4 +1,5 @@
 import releaseMotives from './data/release-motives.json'
+import {excluded} from './ablation'
 import {
   CHARACTER_MAP,
   ELEMENTS,
@@ -524,6 +525,7 @@ export function computeTeamStats(
     const appliesSingleAura = (rev.affixId === 9031 || rev.affixId === 9071) && !singleRevelationAuras.has(auraKey)
     if (appliesSingleAura) singleRevelationAuras.add(auraKey)
     for (const target of members.values()) {
+      if (target.slot!==owner.slot && excluded(owner.slot,'book-'+rev.affixId)) continue
       const targetElement = CHARACTER_MAP.get(target.characterId)!.element
       if (targetElement === element && appliesSingleAura) {
         const key = rev.affixId === 9031 ? 'critDmg' : 'ampMult'

@@ -3,6 +3,7 @@ import { optimizeTeamCatalysts } from './catalystOptimizer'
 import { getEquippedGear, resolveOwnedGear } from './gear'
 import { rankLoadoutForSlot, type CharacterLoadoutRankingResult } from './ranking'
 import { checkReviewTeam, reviewRotation, type ReviewInput } from './rotationReview'
+import { getRevelationResearchLevels, REVELATION_RESEARCH_MAP } from './revelationResearch'
 import { getSkillLevelCap } from './talents'
 import { getMotiveRefinement, getMotiveRefinementCap } from './stats'
 import { describeWindow, type WindowSummary } from './windowMetrics'
@@ -79,7 +80,7 @@ export function inventoryIssue(team: TeamMemberBuild[], box: PlayerBoxSnapshot) 
 
 const commonKeys = ['motiveId', 'motiveRefinement', 'suitId', 'gearIds', 'gearRefinements',
   'suitPieceCount', 'revelationId', 'revelationStudyLevels', 'revelationResearch']
-const growthKeys = ['constellation', 'motiveRefinement', 'skillLevels', 'revelationStudyLevels']
+const growthKeys = ['constellation', 'motiveRefinement', 'skillLevels', 'revelationStudyLevels', 'revelationResearch']
 
 export function withGear(team: TeamMemberBuild[], slot: number, choice: GearChoice) {
   // Worker JSON messages omit undefined properties. A new item must not inherit the old item's upgrades.
@@ -122,6 +123,12 @@ export function gearIssue(q: WindowGearInput, c: GearChoice): string | undefined
       return '不能改变研读预算'
     }
     const ranks = (m: TeamMemberBuild) => Array.from({ length: 4 }, (_, i) => m.revelationResearch?.[i]?.level ?? null)
+    if(c.kind==='growth' && c.patch.revelationResearch) {
+      const changes = ranks(b).filter((n,i)=>n!==ranks(before)[i])
+      if (changes.length>1 || ranks(b).some((_,i)=>b.revelationResearch?.[i]?.id!==before.revelationResearch?.[i]?.id) ||
+          Object.keys(c.patch).length!==1) return '附记升级只允许改变一个已有词条的等级'
+      return
+    }
     if (JSON.stringify(ranks(b)) !== JSON.stringify(ranks(before))) return '不能补附记槽或改变该槽的等级'
   } catch (error) { return error instanceof Error ? error.message : '装备不合法' }
 }
@@ -202,6 +209,34 @@ export function gearChoices(q: WindowGearInput, ranking: CharacterLoadoutRanking
   return all.map(c => ({ ...c, blocked: gearIssue(q, c) }))
 }
 
+export function investmentTracks(b: TeamMemberBuild) {
+  const tracks: Array<{id:string; name:string; current:number; options:GearChoice[]}>=[]
+  function track(id:string,name:string,current:number,values:readonly number[],patch:(v:number)=>Partial<TeamMemberBuild>,prefix='Lv.'){
+    tracks.push({id,name,current:values.indexOf(current),options:values.map(n=>({
+      id:'growth-'+id+'-'+n,kind:'growth',label:name+' '+prefix+n,patch:patch(n)
+    }))})
+  }
+  const levels=(n:number,start=0)=>Array.from({length:n-start+1},(_,i)=>start+i)
+  track('potential','潜能',b.constellation,levels(6),constellation=>({constellation}),'P')
+  const m=MOTIVE_MAP.get(b.motiveId??'')
+  track('refine','动机共感',b.motiveRefinement,m?levels(getMotiveRefinementCap(m),1):[],motiveRefinement=>({motiveRefinement}),'R')
+  const labels={ basic:'普攻', skill:'技能', ultimate:'绝技', chain:'奇袭' }
+  for(const k of Object.keys(labels) as (keyof typeof labels)[]){
+    track(k,labels[k],b.skillLevels[k],levels(getSkillLevelCap(b),1),n=>({skillLevels:{...b.skillLevels,[k]:n}}))
+  }
+  const rev=REVELATION_MAP.get(b.revelationId??'')
+  rev?.substats.forEach((s,i)=>track('study'+i,'研读 '+(i+1)+' · '+s.label,b.revelationStudyLevels[i],levels(getMaxRevelationStudyLevels(rev)[i]),v=>{
+    const study: TeamMemberBuild['revelationStudyLevels']=[...b.revelationStudyLevels]
+    study[i]=v
+    return {revelationStudyLevels:study}
+  }))
+  b.revelationResearch?.forEach((a,i)=>{
+    if(a)track('note'+i,'附记 '+(i+1)+' · '+REVELATION_RESEARCH_MAP.get(a.id)?.name,a.level,getRevelationResearchLevels(a.id),
+      level=>({revelationResearch:b.revelationResearch!.map((t,j)=>i===j?{...a,level}:t)}),'+')
+  })
+  return tracks
+}
+
 export function growthChoices(q: WindowGearInput) {
   const b = q.input.team[q.slot]
   const rows: GearChoice[] = []
@@ -216,10 +251,9 @@ export function growthChoices(q: WindowGearInput) {
       { skillLevels: { ...b.skillLevels, [k]: b.skillLevels[k] + 1 } })
   }
   const book = REVELATION_MAP.get(b.revelationId ?? '')
-  const study = [...b.revelationStudyLevels] as TeamMemberBuild['revelationStudyLevels']
-  if (book && study[0] < getMaxRevelationStudyLevels(book)[0]) {
-    study[0]++
-    add('study', `启示研读 Lv.${study[0]}`, { revelationStudyLevels: study })
+  if(book) for(const group of investmentTracks(b).slice(6)){
+    const next=group.options[group.current+1]
+    if(next)rows.push(next)
   }
   return rows.map(c => ({ ...c, blocked: gearIssue(q, c) }))
 }

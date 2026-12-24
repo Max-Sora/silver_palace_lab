@@ -1,3 +1,4 @@
+export {withoutOutgoing} from './ablation'
 export * from './types'
 export * from './fixed'
 export * from './catalog'

@@ -2,9 +2,11 @@ import { reactive, ref, watch } from 'vue'
 import { shareKeyFromLocation } from '../storage/shareLocation'
 
 export const publicTeamsEnabled = import.meta.env.VITE_PUBLIC_TEAMS !== '0'
-const navPages = ['build', 'timeline', 'plaza', 'optimizer', 'catalog', 'teams'] as const
+const navPages = ['build', 'timeline', 'plaza', 'optimizer', 'catalog', 'teams', 'growth', 'support'] as const
 export type NavPage = typeof navPages[number]
 
+export const workSlot = ref<number | null>(null)
+export const focusBuild=ref<'book'|'suit'|'motive'|null>(null)
 const activePageKey = 'sp-lab-active-page'
 export const workspaceStorageKey = 'sp-lab-last-workspace-v1'
 export const plazaStartupQuery = ref('')
@@ -26,7 +28,7 @@ function hasShareLink(): boolean {
 
 function initialPage(): NavPage {
   if (hasShareLink()) return 'plaza'
-  if (publicTeamsEnabled && typeof location !== 'undefined' && new URLSearchParams(location.search).has('preset')) return 'teams'
+  if (publicTeamsEnabled && typeof location !== 'undefined' && (new URLSearchParams(location.search).has('preset') || new URLSearchParams(location.search).has('board'))) return 'teams'
   try {
     const saved = localStorage.getItem(activePageKey)
     if (saved === 'teams' && !publicTeamsEnabled) return 'plaza'

@@ -2,7 +2,8 @@
 import { reactive,ref } from 'vue'
 import { emptyChoice } from '../storage/rosterBoard'
 const choice=ref(emptyChoice())
-const filters=reactive({slug:'native',opening:100,advanced:false,page:1})
+const saved=()=>{try{return JSON.parse(localStorage.getItem('sp-board-v62')||'{}')??{}}catch{return {}}}
+const filters=reactive({slug:'',opening:100,advanced:false,page:1})
 </script>
 <script setup lang="ts">
 import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
@@ -10,9 +11,35 @@ import { CHARACTER_MAP, MOTIVE_MAP, REVELATION_MAP } from '@sp-lab/engine'
 import { useLabStore } from '../composables/useLabStore'
 import { loadBoardPlan, loadDivision, rankTeams,type Board,type Result } from '../storage/rosterBoard'
 import { slicePage } from '../storage/presetCatalog'
+import {workSlot,focusBuild} from '../composables/workspaceNavigation'
+import BuildSummary from './BuildSummary.vue'
 import TeamPicker from './TeamPicker.vue'
 const props=defineProps<{ board:Board }>()
 const store=useLabStore()
+const url=new URL(location.href)
+const prefs=saved()
+const requested=url.searchParams.get('board')||filters.slug||prefs.slug
+const defaultGroup=props.board.groups.find(g=>g.slug==='restored/latest/D21')??props.board.groups.find(g=>g.slug==='latest/D21')??props.board.groups[0]
+filters.slug=props.board.groups.some(g=>g.slug===requested)?requested:defaultGroup.slug
+filters.opening=Number(url.searchParams.get('opening')??(filters.slug===requested?prefs.opening:100))===0?0:100
+filters.advanced=(url.searchParams.get('axis')??prefs.axis)==='advanced'
+if(url.searchParams.has('board')){
+ for(const k of ['board','opening','axis'])url.searchParams.delete(k)
+ history.replaceState(null,'',url)
+}
+const link=computed(()=>'?board='+encodeURIComponent(filters.slug)+'&opening='+filters.opening+'&axis='+(filters.advanced?'advanced':'regular'))
+watch(()=>link.value,()=>{try{localStorage.setItem('sp-board-v62',JSON.stringify({slug:filters.slug,opening:filters.opening,axis:filters.advanced?'advanced':'regular'}))}catch{}})
+async function jump(slot:number,to:'growth'|'support'|'build'){
+ const item=expanded.value
+ if(!item)return
+ try{
+  await store.usePreset(item.preset,item.check,'trial',()=>expanded.value===item)
+  workSlot.value=slot
+  if(to==='build')focusBuild.value='book'
+  store.activePage.value=to
+  window.scrollTo(0,0)
+ }catch(e){error.value=String(e)}
+}
 const data=shallowRef<Result[]>([])
 const divisions=computed(()=>props.board.groups.filter(g=>g.opening===filters.opening))
 const group=computed(()=>divisions.value.find(g=>g.slug===filters.slug))
@@ -74,7 +101,7 @@ async function open(row:Result,mode?:'trial'|'load'|'save'){
   <section class="board card" aria-label="全配队榜">
     <div class="bar">
       <select v-model="filters.slug" aria-label="计算档位">
-        <option v-for="g in divisions" :key="g.slug" :value="g.slug">{{ g.slug==='native'?'全角色 · P0':(g.slug.startsWith('latest/')?'5301 · ':'5201 · ')+g.label }}</option>
+        <option v-for="g in divisions" :key="g.slug" :value="g.slug">{{ g.slug==='native'?'原生默认装备 · 全角色 P0':(g.slug.startsWith('restored/')?'历史实装 · ':'旧公网单槽 · ')+(g.slug.includes('latest/')?'5301 · ':'5201 · ')+g.label }}</option>
       </select>
       <div class="pair">
         <button v-for="n in [100,0]" :key="n" :aria-pressed="filters.opening===n" :disabled="!board.groups.some(g=>g.slug===filters.slug&&g.opening===n)" @click="filters.opening=n">{{ n?'满能':'零能' }}</button>
@@ -83,8 +110,9 @@ async function open(row:Result,mode?:'trial'|'load'|'save'){
         <button :aria-pressed="!filters.advanced" @click="filters.advanced=false">常规</button>
         <button :aria-pressed="filters.advanced" @click="filters.advanced=true">进阶</button>
       </div>
-      <span class="hint">普通单体 · 60 秒 · 四人出手</span>
+      <span class="hint">普通单体 · 60 秒 · 四人出手</span><a :href="link">本档链接</a>
     </div>
+    <p class="hint">{{ filters.slug.startsWith('restored/')?'V5 原装备与研读 · V6 技能和被动 · 公网轴复验或重新搜索，非原版分数':filters.slug==='native'?'V6 原生默认配装 · 独立搜索':'迁移初版 · 同系列单槽启示 · V6 独立搜索' }}</p>
     <TeamPicker v-if="ids.length" v-model="choice" :ids="ids"/>
     <p v-if="board.partial" class="hint">部分分片已完成，暂不代表完整排名。</p>
     <p v-if="error" role="alert">{{ error }} <button class="btn" @click="read">重试</button></p>
@@ -126,13 +154,19 @@ async function open(row:Result,mode?:'trial'|'load'|'save'){
       <div v-if="expanded?.preset.ref===r.id" class="expanded">
         <div class="builds">
           <div v-for="m in expanded.check.input.team" :key="m.slot">
-            <b>{{ name(m.characterId!) }} · P{{ m.constellation }}</b>
-            <span>{{ MOTIVE_MAP.get(m.motiveId ?? '')?.name || '无动机' }} R{{ m.motiveRefinement }}</span>
-            <span>{{ REVELATION_MAP.get(m.revelationId ?? '')?.name || '无启示' }}</span>
+            <BuildSummary :m="m"/>
+            <div class="bar"><button class="btn btn-sm" @click="jump(m.slot,'build')">看换装</button><button class="btn btn-sm" @click="jump(m.slot,'growth')">养成收益</button><button class="btn btn-sm" @click="jump(m.slot,'support')">换队友</button></div>
           </div>
         </div>
+        <details v-if="expanded.history"><summary>V5 原装原轴与掉伤对照</summary>
+          <p>同队初版公网常规 / 进阶 {{expanded.history.previous.join(' / ')}} DPS · 旧分使用 V5 木桩与毫秒时钟，不与现版相减。</p>
+          <details v-for="(a,j) in expanded.history.axes" :key="j"><summary>{{['常规','进阶','简化'][j]}} · V5 {{a.dps?.toFixed(2)??'未复核'}} DPS · {{a.keys.length}} 步</summary>
+            <p>{{a.offset}} 处非整刻 · {{a.step?'第 '+a.step+' 步 · '+a.ms+' ms':''}} {{a.error||'时点已转制'}}</p>
+            <p style="max-height:200px;overflow:auto">{{a.keys.map(z=>z[0]+'ms '+z[1]).join(' → ')}}</p>
+          </details>
+        </details>
         <div class="bar">
-          <span>已重放 · 总伤 {{ fmt(score(r)[0]) }} · 动作重叠切换 {{ score(r)[3] }} 次 · 搜索调用 {{ expanded.calls }}</span>
+          <span>{{ expanded.preset.row.method }} · 已重放 · 总伤 {{ fmt(score(r)[0]) }} · 动作重叠切换 {{ score(r)[3] }} 次 · 搜索调用 {{ expanded.calls }}</span>
           <button class="btn btn-sm" @click="open(r,'load')">载入配装和轴</button>
           <button class="btn btn-sm" @click="open(r,'save')">保存为我的方案</button>
         </div>

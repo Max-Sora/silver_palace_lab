@@ -16,8 +16,9 @@ export interface Board {
   partial: boolean
   groups: Division[]
   budget: number
+  archiveVersion?:string
 }
-export type Metrics = [damage: number, swaps: number, steps: number, overlap: number, ult: number, dps: number]
+export type Metrics = [damage: number, swaps: number, steps: number, overlap: number, ult: number, dps: number, own?: number, field?: number]
 export type CompactRow = [id: string, slots: string, driver: number, regular: Metrics, advanced: Metrics | null, block: string]
 export interface Result {
   id: string
@@ -41,7 +42,7 @@ export function parseRow([id,slots,index,regular,advanced,block]:CompactRow):Res
   const members = slots.match(/.{4}/g) ?? []
   if (!isHash(id) || !isHash(block) || slots.length!==16 || !members[index] || members.some(m=>!CHARACTER_MAP.has(m)) ||
     new Set(members.map(m=>m==='1002'?'1001':m)).size!==4 ||
-    [regular, ...(advanced?[advanced]:[])].some(a=>a.length!==6 || a.some(v=>!Number.isFinite(v)||v<0)) ||
+    [regular, ...(advanced?[advanced]:[])].some(a=>![6,8].includes(a.length) || a.some(v=>typeof v!=='number'||!Number.isFinite(v)||v<0)) ||
     advanced && advanced[0]<regular[0]) throw Error('全配队索引内容无效')
   return {id, members, leader:members[index],team:[...members].sort().join('-'),block,regular,advanced}
 }
@@ -64,7 +65,7 @@ export async function loadDivision(board: Board, g: Division, signal: AbortSigna
   return rows
 }
 interface Variant { row:PublicTeam;file:TeamFile;overlap:number;ultimates:number }
-interface Batch {rule:string; rows:{id:string;plans:Variant[];calls:number;budget:number}[]}
+interface Batch {rule:string; rows:{id:string;plans:Variant[];calls:number;budget:number;history?:{previous:number[];axes:Array<{dps?:number;step?:number;ms?:number;offset?:number;error?:string;keys:[number,string][]}>}}[]}
 export async function loadBoardPlan(board:Board,g:Division,r:Result,advanced:boolean,signal:AbortSignal) {
   if (!isHash(r.block)) throw Error('详情地址无效')
   const response=await fetch(new URL('./presets/roster/'+r.block+'.bin',document.baseURI),{
@@ -87,5 +88,5 @@ export async function loadBoardPlan(board:Board,g:Division,r:Result,advanced:boo
   }
   const preset:Preset={ id:'roster/'+r.id+'/'+route,ref:r.id,group:g.slug,title:CHARACTER_MAP.get(r.leader)!.name+' · '+g.label,
     form:row.route,kind:'fixed',note:row.method,row }
-  return {preset,check:await verifyPreset(file,preset,board.rules),calls:item.calls,budget:item.budget}
+  return {preset,check:await verifyPreset(file,preset,board.rules),calls:item.calls,budget:item.budget,history:item.history}
 }
