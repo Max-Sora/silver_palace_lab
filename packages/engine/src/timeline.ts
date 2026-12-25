@@ -1,4 +1,4 @@
-import {excluded} from './ablation'
+import {excluded,dependency} from './ablation'
 import { cancelActionTail } from './actionHitSelection'
 import {
   CYNTHIA_GROUND_ENHANCED, CYNTHIA_LEAP, CYNTHIA_LEAP_CONTINUE, isCynthiaAirborneLeap, isCynthiaContinuation, isCynthiaLeap,
@@ -719,6 +719,14 @@ function simulateTimelinePass(
     }
   }
   function applyTeamShield(build: TeamMemberBuild, computed: ComputedMemberStats, tick: number, action?: ActionDef, event?: TimelineEventResult) {
+    if (excluded(build.slot,'shield-link') && action?.teamShield) {
+      // Retain the owner's own guard. Neither a teammate shield nor a
+      // "gave a shield to allies" proc exists in this counterfactual.
+      registerBuff({ id: action.id, name: action.teamShield.name, summary: action.teamShield.summary,
+        effects:{},sourceSlot:build.slot,sourceName:CHARACTER_MAP.get(action.characterId)!.name,
+        targetSlot:build.slot,startTick:tick,endTick:tick+action.teamShield.durationTicks },tick)
+      return
+    }
     if (action?.teamShield) {
       const { name, durationTicks } = action.teamShield
       let { summary } = action.teamShield
@@ -741,6 +749,7 @@ function simulateTimelinePass(
         sourceName: '菲斯', targetSlot: 'team', startTick: tick, endTick: tick + 100, nextPulseTick: tick + 10,
         periodicHeal: { amount, stepId: event?.stepId }, effects: {}, summary: '全队每秒治疗一次 · 10秒' }, tick)
     }
+    if(excluded(build.slot,'shield-link'))return
     affixEffects.trigger(build.slot, tick, 'shield')
     releaseEquipment.onShield(build, computed, activeSlot, tick, [...members.keys()])
   }
@@ -978,6 +987,7 @@ function simulateTimelinePass(
   }
 
   const grantReactorEnergy = (slot: number, gain: number) => {
+    if (dependency(slot,'personal-reactor') && gain>0) return
     slotReactor[slot] = clamp(slotReactor[slot] + gain, 0, REACTOR_MAX)
   }
 
@@ -988,7 +998,7 @@ function simulateTimelinePass(
       ultimateEnergyTraces && { gain: ultGain, efficiency: ultChargeEff })
     // §4.2.3: teammates share the unscaled base gain.
     const shared = trunc4(ultGain * formulaConfig.offFieldUltShareRatio)
-    if (shared > 0) {
+    if (shared > 0 && !excluded(slot,'ult-share')) {
       for (const member of team) {
         if (member.characterId && member.slot !== slot) {
           changeUltimateEnergy(member.slot, shared)
@@ -1037,6 +1047,7 @@ function simulateTimelinePass(
     if (gain <= 0) return
     const { slot, element } = event
     const { stats: liveStats, resonanceBuffs, catalystMods, targetDamageTakenPct } = current
+    if(dependency(slot,'resonance-input'))return
     const buildup = event.resonanceBuildup ??= { before: enemyResonance[element], hits: [] }
     const threshold = enemy.resonanceThreshold
     if (!(threshold > 0)) return
@@ -1248,6 +1259,7 @@ function simulateTimelinePass(
       (source.hp * (scales[skillLevel] ?? scales[0]) + (flatValues[skillLevel] ?? flatValues[0])) * (1 + (source.healBonus ?? 0))
     function healParty(tick: number, baseHeal: number, source: StatMap) {
       for (const [targetSlot, target] of members) {
+        if(targetSlot!==slot&&excluded(slot,'party-heal'))continue
         const stats = targetSlot === slot ? source : buildRuntimeStats(target.stats, buffs, targetSlot, tick).stats
         const offered = Math.max(0, baseHeal * (1 + (stats.receivedHealBonus ?? 0)))
         if (offered === 0) continue
@@ -1294,6 +1306,7 @@ function simulateTimelinePass(
         buff.nextPulseTick = checkpoint + 10 <= buff.endTick ? checkpoint + 10 : undefined
         const event = formulaConfig.captureActionDetails && stepId ? events.find((entry) => entry.stepId === stepId) : undefined
         for (const [targetSlot, target] of members) {
+          if(targetSlot!==buff.sourceSlot&&excluded(buff.sourceSlot,'party-heal'))continue
           const stats = buildRuntimeStats(target.stats, buffs, targetSlot, checkpoint).stats
           const offered = Math.max(0, amount * (1 + (stats.receivedHealBonus ?? 0)))
           const { before, after } = catalysts.changeHealth(targetSlot, checkpoint, offered / stats.hp)

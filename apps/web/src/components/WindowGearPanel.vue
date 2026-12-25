@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onMounted, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import {
   ACTION_MAP, CHARACTER_MAP, MOTIVE_MAP, REVELATION_MAP, SUIT_MAP, CATALYST_MAP,
   getMotiveRefinement, getEquippedGear, getRevelationResearchEffects, computeTeamCatalystPower,
@@ -9,12 +9,12 @@ import {
   type EquipmentReplay, type JointRequest, type JointResult, type WindowGearInput, type TeamMemberBuild,
 } from '@sp-lab/engine'
 import { useLabStore } from '../composables/useLabStore'
-import {gearTask as callWorker,timing} from '../storage/gearCache'
+import {gearTask as callWorker,timing,cancelGear} from '../storage/gearCache'
 import {bookSource} from '../storage/legacyEquipment'
 import sources from '../data/release-motive-sources.json'
 import LoadoutRankComparison from './LoadoutRankComparison.vue'
 
-const props = defineProps<{ slot: number; focusGear?: 'motive' | 'suit' | 'book'; query?:string }>()
+const props = defineProps<{ slot: number; focusGear?: 'motive' | 'suit' | 'book' | 'growth'; query?:string }>()
 const store = useLabStore()
 const tabs = { motive: '动机', suit: '行装', book: '启示', note: '附记', growth: '养成' }
 type Tab = keyof typeof tabs
@@ -44,6 +44,9 @@ function motiveSource(id?:string|null){
  return keys.map(k=>{const a=(sources.methods as Record<string,{category:string;label?:string}>)[k];return a.label??a.category}).join(' / ')||'获取方式待核实'
 }
 let version = 0
+const owner=Symbol()
+function cancel(){version++;cancelGear(owner);busy.value=''}
+onBeforeUnmount(cancel)
 
 const q = computed<WindowGearInput>(() => {
   const field = measureInputs(store.timelineResult.value).field
@@ -54,10 +57,26 @@ const q = computed<WindowGearInput>(() => {
     scope: scope.value, box: scope.value === 'owned' ? store.activeBox.value : undefined,
   }
 })
+import {mixWindow,type Pattern} from '../storage/mixedGear'
+const shapes=ref<Pattern>('3+1'),depth=ref(4)
+const mixes=shallowRef<ReturnType<typeof mixWindow>>()
+async function explore(){
+ if(!ranking.value||busy.value)return
+ const n=++version
+ const req={q:q.value,suits:ranking.value.suits,pattern:shapes.value,depth:depth.value}
+ busy.value='逐组核对行装与原轴…';error.value=''
+ try{
+  const answer=await callWorker('mixed_gear',req,()=>mixWindow(req),owner)
+  if(n!==version)return
+  mixes.value=answer;mixed.value=true;all.value=true;selected.value=answer.best[0]?.id??''
+  search.value='';mode.value='fixed'
+ }catch(e){if(n===version)error.value=reason(e)}
+ finally{if(n===version)busy.value=''}
+}
 const base: GearChoice = { id: 'current', kind: 'current', label: '当前配置', patch: {} }
 const current = computed(() => q.value.input.team[props.slot])
 const actor = computed(() => CHARACTER_MAP.get(current.value.characterId!)!)
-const pool = computed(() => ranking.value ? gearChoices(q.value, ranking.value) : [base])
+const pool = computed(() => ranking.value ? [...(mixes.value?.best??[]),...gearChoices(q.value, ranking.value)] : [base])
 const rapid = computed(() => pool.value.find(c => c.kind === 'quick'))
 const set = computed(() => {
   if (!ranking.value) return []
@@ -169,7 +188,7 @@ const reportMode = computed(() => scope.value === 'theory' ? '同研读、同附
 const title = (c: GearChoice) => c.kind === 'motive' ? c.label + ' R' + c.patch.motiveRefinement :
   c.kind === 'book' ? c.label + ' · ' + REVELATION_MAP.get(c.patch.revelationId!)?.rarity + '★' : c.label
 function reason(err: unknown) { return err instanceof Error ? err.message : '无法完成当前计算' }
-function scrollHead() { nextTick(() => panel.value?.scrollIntoView({ block: 'start' })) }
+function scrollHead() { if(panel.value?.closest('.team-desk'))return;nextTick(() => panel.value?.scrollIntoView({ block: 'start' })) }
 function select(c: GearChoice) {
   selected.value = c.id
   feedback.value = ''
@@ -184,8 +203,10 @@ function chooseTab(t: Tab) {
   feedback.value = ''
 }
 async function refresh() {
+  cancel()
   const n = ++version
   ranking.value = results.value = undefined
+  mixes.value=undefined
   selectedIds.value=[]
   const then=performance.now(),hit=timing.hits
   mode.value = 'fixed'
@@ -197,7 +218,7 @@ async function refresh() {
     const problem = gearIssue(data, base) || fixedBase.value.problem
     if (problem) throw new Error(problem)
     busy.value = '正在按当前练度评估原轴…'
-    const rank = await callWorker('window_loadout', data, () => rankWindowGear(data))
+    const rank = await callWorker('window_loadout', data, () => rankWindowGear(data),owner)
     if (n !== version) return
     if (rank.baselineDps !== metric(fixedBase.value)) throw new Error('基准不一致，请重新载入')
     perfLabel.value=(timing.hits>hit?'缓存命中':'候选实算')+' · '+Math.round(performance.now()-then)+' ms'
@@ -221,7 +242,7 @@ async function joint(only?: GearChoice,forced=false) {
   try {
     const then=performance.now(),hit=timing.hits
     if(!request.choices&&(noSig.value||cap.value<5))request.choices=shortlistGear(q.value,pool.value.filter(allowed),include).filter(c=>c.kind!=='current'&&allowed(c))
-    const res = await callWorker<JointResult>('window_gear', { request, rank }, () => optimizeWindowGear(request, rank))
+    const res = await callWorker<JointResult>('window_gear', { request, rank }, () => optimizeWindowGear(request, rank),owner)
     if(n===version)perfLabel.value=(timing.hits>hit?'缓存命中':'联动实算')+' · '+Math.round(performance.now()-then)+' ms'
     if (n !== version) return
     results.value = res
@@ -308,7 +329,8 @@ async function saveCopy() {
       </div>
     </header>
     <div v-if="error" class="problem" role="alert">{{ error }} <button class="btn btn-sm" @click="refresh">重新检查</button></div>
-    <div v-if="busy" role="status" class="pending">{{ busy }} <progress /><button v-if="ranking" class="btn btn-sm" @click="version++;busy=''">取消本次结果</button></div>
+    <button v-if="!busy&&!ranking&&error" class="btn btn-sm" @click="refresh">重试</button>
+    <div v-if="busy" role="status" class="pending">{{ busy }} <progress /><button class="btn btn-sm" @click="cancel();if(!ranking)error='已取消'">取消计算</button></div>
     <template v-if="ranking">
       <div v-if="mode === 'fixed'" class="row category">
         <button v-for="(name, k) of tabs" :key="k" class="btn btn-sm" :aria-pressed="tab === k" :disabled="!!busy" @click="chooseTab(k)">{{ name }}</button>
@@ -319,6 +341,14 @@ async function saveCopy() {
         <template v-if="tab==='motive'"><select v-model.number="cap" aria-label="动机上限"><option :value="5">全部动机</option><option :value="4">≤ 4★</option><option :value="3">≤ 3★</option></select>
         <label v-if="signature"><input v-model="noSig" type="checkbox"> 排除本人专属</label></template>
         <label v-if="tab==='suit'"><input type="checkbox" v-model="mixed"> 含散件混搭</label>
+        <details v-if="tab==='suit'&&mixed">
+         <summary>按部位组合实算</summary>
+         <select v-model="shapes" aria-label="件数组合"><option v-for="s in ['3+1','2+2','2+1+1','1+1+1+1']">{{s}}</option></select>
+         <select v-model="depth" aria-label="行装检索范围"><option :value="4">前 4 套</option><option :value="6">前 6 套</option><option :value="0">全部入池套装 · 较慢</option></select>
+         <button :disabled="!!busy" @click="explore">计算混搭</button>
+         <p>按入池套装各部位的版本和精炼组合。混搭失去四件效果，保留单件属性。</p>
+         <small v-if="mixes">{{mixes.pattern}} · {{mixes.sets}} 套 · 组合 {{mixes.count}} / 合法 {{mixes.legal}} / 可回放 {{mixes.scored}} · 展示前 32 项</small>
+        </details>
         <button v-if="activeChoice!==base&&tab!=='growth'" @click="pin(activeChoice.id)">{{pins.includes(activeChoice.id)?'取消置顶':'收藏置顶'}}</button>
         <button v-if="activeChoice!==base&&tab!=='growth'" :disabled="!!activeChoice.blocked" @click="mark(activeChoice.id)">{{selectedIds.includes(activeChoice.id)?'移出对照':'加入对照'}}</button>
         <button :disabled="!!busy||!picked.length" @click="joint(undefined,true)">强制重排 {{picked.length}} / 5</button>

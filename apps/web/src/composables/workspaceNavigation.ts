@@ -28,6 +28,7 @@ function hasShareLink(): boolean {
 
 function initialPage(): NavPage {
   if (hasShareLink()) return 'plaza'
+  if(publicTeamsEnabled&&typeof location!=='undefined'&&(!location.hash||location.search.includes('lineup=')))return 'teams'
   if (publicTeamsEnabled && typeof location !== 'undefined' && (new URLSearchParams(location.search).has('preset') || new URLSearchParams(location.search).has('board'))) return 'teams'
   try {
     const saved = localStorage.getItem(activePageKey)

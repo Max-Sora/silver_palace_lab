@@ -379,6 +379,19 @@ export function useLabStore() {
     )
   }
 
+  // Detached references stay private to this tab, just like the pre-trial draft.
+  function suspendTrial(){
+    const t=team.value,s=steps.value,r=rotationSettings.value,end=rotationEndTick.value,u=undoStack.value,d=redoStack.value,
+      bu=teamUndoStack.value,br=teamRedoStack.value,c=cursorTick.value,a=selectedStepId.value,title=planTitle.value,note=planNote.value,
+      enemy=enemyId.value,f=formulaConfig.value,origin=presetOrigin.value
+    return ()=>{
+      workspaceVersion++
+      settleTeam(t);steps.value=s;rotationSettings.value=r;rotationEndTick.value=end
+      cursorTick.value=c;selectedStepId.value=a;planTitle.value=title;planNote.value=note
+      enemyId.value=enemy;formulaConfig.value=f;presetOrigin.value=origin
+      undoStack.value=u;redoStack.value=d;teamUndoStack.value=bu;teamRedoStack.value=br
+    }
+  }
   function openTrial(input: ReviewInput, info: NonNullable<typeof trial.value>, destination: 'build' | 'timeline') {
     const config = createDefaultFormulaConfig()
     const checked = reviewRotation(input, config)
@@ -501,8 +514,10 @@ export function useLabStore() {
     steps.value = next.steps
     rotationSettings.value = next.rotationSettings
     rotationEndTick.value = result.end
-    cursorTick.value = 0
-    selectedStepId.value = steps.value[0]?.id ?? null
+    cursorTick.value = Math.min(cursorTick.value,result.end)
+    const same=steps.value.find(s=>s.id===selectedStepId.value)
+    const near=steps.value.reduce<typeof same>((best,s)=>!best||Math.abs(s.startTick-cursorTick.value)<Math.abs(best.startTick-cursorTick.value)?s:best,undefined)
+    selectedStepId.value=(same??near)?.id??null
     teamRedoStack.value = []
     undoStack.value.at(-1)!.joint = { ...previous, expectedTeam: lastCommittedTeamJson }
   }
@@ -1150,7 +1165,7 @@ export function useLabStore() {
     planTitle,
     planNote,
     clipboardSteps,
-    trial, openTrial, endTrial, usePreset, presetOrigin, preferredDriver, windowTicks, fixedInput, applyWindowPlan, jointUndo, jointRedo, changeWindow,
+    trial, suspendTrial, openTrial, endTrial, usePreset, presetOrigin, preferredDriver, windowTicks, fixedInput, applyWindowPlan, jointUndo, jointRedo, changeWindow,
     runLoadoutRankingForSlot,
     importPlazaRotation,
     team,

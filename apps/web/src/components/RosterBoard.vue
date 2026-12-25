@@ -2,10 +2,11 @@
 import { reactive,ref } from 'vue'
 import { emptyChoice } from '../storage/rosterBoard'
 const choice=ref(emptyChoice())
-const saved=()=>{try{return JSON.parse(localStorage.getItem('sp-board-v62')||'{}')??{}}catch{return {}}}
-const filters=reactive({slug:'',opening:100,advanced:false,page:1})
+const saved=()=>{try{return JSON.parse(localStorage.getItem('sp-board-v63')||'{}')??{}}catch{return {}}}
+const filters=reactive({slug:'',opening:100,axis:'all',asc:false,page:1})
 </script>
 <script setup lang="ts">
+import ClockReplay from './ClockReplay.vue'
 import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
 import { CHARACTER_MAP, MOTIVE_MAP, REVELATION_MAP } from '@sp-lab/engine'
 import { useLabStore } from '../composables/useLabStore'
@@ -14,21 +15,25 @@ import { slicePage } from '../storage/presetCatalog'
 import {workSlot,focusBuild} from '../composables/workspaceNavigation'
 import BuildSummary from './BuildSummary.vue'
 import TeamPicker from './TeamPicker.vue'
+import {enter}from '../composables/teamDesk'
 const props=defineProps<{ board:Board }>()
 const store=useLabStore()
 const url=new URL(location.href)
+let pick=url.searchParams.get('pick')
 const prefs=saved()
 const requested=url.searchParams.get('board')||filters.slug||prefs.slug
 const defaultGroup=props.board.groups.find(g=>g.slug==='restored/latest/D21')??props.board.groups.find(g=>g.slug==='latest/D21')??props.board.groups[0]
 filters.slug=props.board.groups.some(g=>g.slug===requested)?requested:defaultGroup.slug
 filters.opening=Number(url.searchParams.get('opening')??(filters.slug===requested?prefs.opening:100))===0?0:100
-filters.advanced=(url.searchParams.get('axis')??prefs.axis)==='advanced'
+const axis=url.searchParams.get('axis')??prefs.axis
+filters.axis=['advanced','regular'].includes(axis)?axis:'all'
+filters.asc=(url.searchParams.get('sort')??prefs.sort)==='asc'
 if(url.searchParams.has('board')){
- for(const k of ['board','opening','axis'])url.searchParams.delete(k)
+ for(const k of ['board','opening','axis','pick','sort'])url.searchParams.delete(k)
  history.replaceState(null,'',url)
 }
-const link=computed(()=>'?board='+encodeURIComponent(filters.slug)+'&opening='+filters.opening+'&axis='+(filters.advanced?'advanced':'regular'))
-watch(()=>link.value,()=>{try{localStorage.setItem('sp-board-v62',JSON.stringify({slug:filters.slug,opening:filters.opening,axis:filters.advanced?'advanced':'regular'}))}catch{}})
+const link=computed(()=>'?board='+encodeURIComponent(filters.slug)+'&opening='+filters.opening+'&axis='+filters.axis+(filters.asc?'&sort=asc':''))
+watch(()=>link.value,()=>{try{localStorage.setItem('sp-board-v63',JSON.stringify({slug:filters.slug,opening:filters.opening,axis:filters.axis,sort:filters.asc?'asc':'desc'}))}catch{}})
 async function jump(slot:number,to:'growth'|'support'|'build'){
  const item=expanded.value
  if(!item)return
@@ -46,12 +51,13 @@ const group=computed(()=>divisions.value.find(g=>g.slug===filters.slug))
 const busy=ref(''),error=ref(''),notice=ref('')
 const expanded=shallowRef<Awaited<ReturnType<typeof loadBoardPlan>>>()
 const ids=computed(()=>[...new Set(data.value.flatMap(r=>r.members))].sort())
-const score=(r:Result)=>filters.advanced && r.advanced || r.regular
+const score=(r:Result)=>filters.axis!=='regular' && r.advanced || r.regular
 const name=(id:string)=>CHARACTER_MAP.get(id)?.name??id
-const teams=computed(()=>rankTeams(data.value,choice.value,filters.advanced))
+const teams=computed(()=>rankTeams(filters.axis==='advanced'?data.value.filter(r=>r.advanced):data.value,choice.value,filters.axis!=='regular',filters.asc))
+const first=computed(()=>teams.value[filters.asc?teams.value.length-1:0])
 const page=computed(()=>slicePage(teams.value,filters.page,10))
-const fmt=(n:number)=>n.toLocaleString('zh-CN')
-const delta=(r:Result)=>teams.value[0] && score(teams.value[0])[0] ? (100*(score(r)[0]/score(teams.value[0])[0]-1)).toFixed(2)+'%' : '—'
+const fmt=(n:number)=>n.toLocaleString('zh-CN',{maximumFractionDigits:2})
+const delta=(r:Result)=>first.value && score(first.value)[0] ? (100*(score(r)[0]/score(first.value)[0]-1)).toFixed(2)+'%' : '—'
 let list:AbortController|undefined
 let current:AbortController|undefined
 function cancel(){
@@ -70,23 +76,41 @@ async function read() {
   busy.value='list'
   try {
     const rows=await loadDivision(props.board,g,req.signal)
-    if(!req.signal.aborted)data.value=rows
+    if(req.signal.aborted)return
+    data.value=rows
+    if(pick){
+     const match=teams.value.findIndex(x=>x.id===pick)
+     pick=null
+     if(match<0)throw Error('原队已过期，请重新选择')
+     filters.page=1+Math.floor(match/10)
+     await open(teams.value[match],'trial')
+    }
   }catch(e){if(!req.signal.aborted)error.value=String(e)}
   finally{if(!req.signal.aborted)busy.value=''}
 }
 watch(group,read,{immediate:true})
-watch([choice,()=>filters.advanced,group],()=>{filters.page=1;cancel()})
+watch([choice,()=>filters.axis,()=>filters.asc,group],()=>{filters.page=1;cancel()})
 watch(()=>filters.page,cancel)
 onBeforeUnmount(()=>{list?.abort();cancel()})
-async function open(row:Result,mode?:'trial'|'load'|'save'){
+async function open(row:Result,mode?:'trial'|'load'|'save',slot?:number){
   const g=group.value
   if(!g)return
+  if(mode==='trial'){
+    const list=teams.value.map(r=>({anchor:r.team,routes:(r.advanced?(filters.axis==='regular'?[false,true]:[true,false]):[false]).map(alt=>({
+      id:r.id+'-'+Number(alt),dps:(alt?r.advanced!:r.regular)[0]/60,label:alt?'进阶':'常规',
+      link:'?board='+encodeURIComponent(g.slug)+'&opening='+g.opening+'&axis='+(alt?'advanced':'regular')+'&pick='+r.id,
+      read:(s:AbortSignal)=>loadBoardPlan(props.board,g,r,alt,s)
+    }))}))
+    const at=teams.value.findIndex(x=>x.id===row.id)
+    if(at>=0)await enter(list,at,list[at].routes[0],slot)
+    return
+  }
   if(!mode && expanded.value?.preset.ref===row.id){cancel();return}
   cancel()
   const req=current=new AbortController()
   busy.value=row.id
   try {
-    const item=await loadBoardPlan(props.board,g,row,filters.advanced,req.signal)
+    const item=await loadBoardPlan(props.board,g,row,filters.axis!=='regular',req.signal)
     if(req.signal.aborted)return
     if(!mode){expanded.value=item;return}
     await store.usePreset(item.preset,item.check,mode,()=>!req.signal.aborted)
@@ -107,8 +131,8 @@ async function open(row:Result,mode?:'trial'|'load'|'save'){
         <button v-for="n in [100,0]" :key="n" :aria-pressed="filters.opening===n" :disabled="!board.groups.some(g=>g.slug===filters.slug&&g.opening===n)" @click="filters.opening=n">{{ n?'满能':'零能' }}</button>
       </div>
       <div class="pair">
-        <button :aria-pressed="!filters.advanced" @click="filters.advanced=false">常规</button>
-        <button :aria-pressed="filters.advanced" @click="filters.advanced=true">进阶</button>
+        <select v-model="filters.axis" aria-label="档案手法"><option value="all">全部手法</option><option value="regular">常规</option><option value="advanced">进阶</option></select>
+        <select v-model="filters.asc" aria-label="档案排序"><option :value="false">团队 DPS ↓</option><option :value="true">团队 DPS ↑</option></select>
       </div>
       <span class="hint">普通单体 · 60 秒 · 四人出手</span><a :href="link">本档链接</a>
     </div>
@@ -120,7 +144,7 @@ async function open(row:Result,mode?:'trial'|'load'|'save'){
     <p v-if="notice" role="status">{{ notice }}</p>
     <div v-if="group && data.length" class="bar">
       <b>{{ fmt(page.count) }} / {{ fmt(group.teams) }} 队</b>
-      <span class="hint">{{ choice.driver?'锁定 '+name(choice.driver):'每队取已搜到的最高分主控' }} · {{ filters.advanced?'优先伤害，重合时只展示同一条轴':'与当前搜索最高伤害相差 1% 内，优先减少切人' }}</span>
+      <span class="hint">{{ choice.driver?'锁定 '+name(choice.driver):'每队取已搜到的最高分主控' }} · {{ filters.axis==='advanced'?'仅展示有独立进阶轴的队伍':filters.axis==='regular'?'同档优先减少切人':'按实际总伤选优' }}</span>
       <div class="pager">
         <button class="btn btn-sm" :disabled="page.current===1" @click="filters.page--">上一页</button>
         {{ page.current }} / {{ page.pages }}
@@ -129,25 +153,25 @@ async function open(row:Result,mode?:'trial'|'load'|'save'){
     </div>
     <p v-if="data.length && !teams.length">没有符合条件的队伍。请检查必带、排除和主控选择。</p>
     <article v-for="(r,i) in page.rows" :key="r.id" class="rank-row">
-      <div class="rank-line">
+      <div class="rank-line" @click="open(r,'trial')" style="cursor:pointer">
         <strong class="rank">#{{ (page.current-1)*10+i+1 }}</strong>
         <div class="lineup">
-          <div v-for="m in r.members" :key="m" :title="name(m)" :class="{lead:m===r.leader}">
+          <div v-for="(m,slot) in r.members" @click.stop="open(r,'trial',slot)" :key="m" :title="name(m)" :class="{lead:m===r.leader}">
             <img :src="CHARACTER_MAP.get(m)?.avatarUrl" alt=""/><span>{{ name(m) }}</span>
           </div>
         </div>
         <div class="metrics">
-          <b>{{ fmt(score(r)[5]) }} DPS</b>
-          <small>{{ i===0 && page.current===1?'当前筛选首位':delta(r) }}</small>
+          <b>{{ fmt(score(r)[0]/60) }} DPS</b>
+          <small>{{ r===first?'当前筛选首位':delta(r) }}</small>
         </div>
         <div class="figures">
           <span>主控 {{ name(r.leader) }} · {{ score(r)[2] }} 步 · 切换 {{ score(r)[1] }} 次 · 绝技 {{ score(r)[4] }} 次</span>
           <small v-if="r.advanced">进阶 {{ fmt(r.advanced[5]) }} / 常规 {{ fmt(r.regular[5]) }} DPS</small>
           <small v-else>两种选择得到同一条轴</small>
         </div>
-        <div class="actions">
+        <div class="actions" @click.stop>
           <button class="btn btn-sm" @click="open(r)">{{ expanded?.preset.ref===r.id?'收起':'看配装' }}</button>
-          <button class="btn btn-sm btn-primary" @click="open(r,'trial')">试用并看轴</button>
+          <button class="btn btn-sm btn-primary" @click="open(r,'trial')">看轴与换装</button>
         </div>
       </div>
       <p v-if="busy===r.id">正在本机重放…</p>
@@ -160,6 +184,7 @@ async function open(row:Result,mode?:'trial'|'load'|'save'){
         </div>
         <details v-if="expanded.history"><summary>V5 原装原轴与掉伤对照</summary>
           <p>同队初版公网常规 / 进阶 {{expanded.history.previous.join(' / ')}} DPS · 旧分使用 V5 木桩与毫秒时钟，不与现版相减。</p>
+          <ClockReplay v-if="expanded.history.clock" :key="r.id" :history="expanded.history"/>
           <details v-for="(a,j) in expanded.history.axes" :key="j"><summary>{{['常规','进阶','简化'][j]}} · V5 {{a.dps?.toFixed(2)??'未复核'}} DPS · {{a.keys.length}} 步</summary>
             <p>{{a.offset}} 处非整刻 · {{a.step?'第 '+a.step+' 步 · '+a.ms+' ms':''}} {{a.error||'时点已转制'}}</p>
             <p style="max-height:200px;overflow:auto">{{a.keys.map(z=>z[0]+'ms '+z[1]).join(' → ')}}</p>
@@ -172,7 +197,7 @@ async function open(row:Result,mode?:'trial'|'load'|'save'){
         </div>
       </div>
     </article>
-    <small class="hint">同队按四人去重。男女侦探分开计算，不能同队。每个场景首轮上限 {{ board.budget }} 次重放，无解时增加预算。成绩是有限搜索的模型估算。</small>
+    <small class="hint">同队按四人去重。男女侦探分开计算，不能同队。历史实装每队盲搜、热启各 64 次，另保留原合法成绩。其他场景首轮上限 {{ board.budget }} 次重放，无解时增加预算。成绩是有限搜索的模型估算。</small>
   </section>
 </template>
 <style scoped>

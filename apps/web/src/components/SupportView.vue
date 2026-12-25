@@ -103,18 +103,47 @@ const effects=computed(()=>{
  const input=x.check.input,source=slot.value,base=x.check.timeline
  const ids=new Map<string,string>()
  for(const b of base.buffSpans)if(b.sourceSlot===source&&b.targetSlot!==source)ids.set(b.id,b.name)
+ ids.set('ult-share','命中向队友分享绝技能量')
+ ids.set('shield-link','为队友上盾与护盾触发')
+ ids.set('party-heal','队友治疗与治疗触发')
+ ids.set('personal-reactor','独立诊断 · 个人反应釜获取')
+ ids.set('resonance-input','独立诊断 · 本人谐振积蓄')
  const book=REVELATION_MAP.get(input.team[source]?.revelationId??'')
  if(book&&[9031,9071,9112,9151].includes(book.affixId))ids.set('book-'+book.affixId,book.name)
  return [...ids.keys(),''].map(id=>{
   const r=withoutOutgoing(source,id||undefined,()=>reviewRotation(input,createDefaultFormulaConfig()))
   const first=base.events.findIndex((e,i)=>e.breakdown.expectedDamage!==r.timeline.events[i]?.breakdown.expectedDamage)
-  return {name:ids.get(id)??'合并关闭',loss:r.issue?null:(base.totalDamage-r.timeline.totalDamage)/60,
+  const state=(s:typeof base.snapshots[number])=>JSON.stringify([s.slotUlt,s.slotReactor,s.slotResource,s.enemyResonance])
+  const fork=base.snapshots.find((s,j)=>!r.timeline.snapshots[j]||state(s)!==state(r.timeline.snapshots[j]))
+  const end=base.snapshots.at(-1),alt=r.timeline.snapshots.at(-1)
+  const resource=input.team.map(m=>{
+   const i=m.slot
+   return name(m.characterId!)+' 绝技 '+fmt((end?.slotUlt[i]??0)-(alt?.slotUlt[i]??0))+' / 釜 '+fmt((end?.slotReactor[i]??0)-(alt?.slotReactor[i]??0))
+  }).join(' · ')
+  return {id,resource,name:ids.get(id)??'合并关闭',loss:r.issue?null:(base.totalDamage-r.timeline.totalDamage)/60,
    who:Object.values(base.slotDamage).map((d,i)=>name(input.team[i].characterId!)+ ' '+fmt((d-r.timeline.slotDamage[i])/60)).join(' · '),
-   first:first<0?'无直伤分叉':'第 '+(first+1)+' 步',problem:r.issue?.message,windows:base.buffSpans.filter(b=>b.id===id&&b.sourceSlot===source).map(b=>b.startTick/10+'–'+Math.min(b.endTick,600)/10+'s').join(' / ')}
+   first:(first<0?'无直伤分叉':'直伤第 '+(first+1)+' 步')+(fork?' · 资源首次分叉 '+fork.timeSec.toFixed(2)+' 秒':''),problem:r.issue?.message,windows:base.buffSpans.filter(b=>b.id===id&&b.sourceSlot===source).map(b=>b.startTick/10+'–'+Math.min(b.endTick,600)/10+'s').join(' / ')}
  })
 })
 const tune=ref(false)
-const replacement=shallowRef<{summary:string;input:WindowRequest['team'];plan:NonNullable<ReturnType<typeof searchBattleWindow>['best']>;request:WindowRequest}>()
+const checks=ref<Record<string,string>>({})
+let revision=0
+watch([detail,slot],()=>{checks.value={};revision++})
+async function control(id:string){
+ const x=detail.value;if(!x)return
+ const ver=revision,s=slot.value,input=x.check.input
+ const request:WindowRequest={team:input.team,enemy:ENEMY_MAP.get(input.enemyId)!,config:createDefaultFormulaConfig(),battleTicks:input.rotationSettings.battleWindowTicks!,driverSlot:x.preset.row.driver,startResources:input.rotationSettings.startResources,budget:112,seed:103,requireAll:true}
+ checks.value[id]='重排中…'
+ try{
+  const effect=id||undefined
+  const a=await callWorker('window_search',request,()=>searchBattleWindow(request))
+  if(ver!==revision)return
+  const b=await callWorker('support_control',{slot:s,effect,request},()=>withoutOutgoing(s,effect,()=>searchBattleWindow(request)))
+  if(ver!==revision)return
+  checks.value[id]=a.best&&b.best?'正常 '+a.best.score.dps+' / 关闭 '+b.best.score.dps+' · 重排净差 '+(a.best.score.dps-b.best.score.dps)+' DPS · 调用 '+a.calls+' / '+b.calls:'预算内缺少合法对照轴'
+ }catch(e){if(ver===revision)checks.value[id]=String(e)}
+}
+const replacement=shallowRef<{before:{builds:WindowRequest['team'];plan:NonNullable<ReturnType<typeof searchBattleWindow>['best']>};summary:string;input:WindowRequest['team'];plan:NonNullable<ReturnType<typeof searchBattleWindow>['best']>;request:WindowRequest}>()
 const candidate=ref(''),pending=ref(false)
 let generation=0
 const current=store.fixedInput
@@ -151,6 +180,12 @@ async function swap(){
       const f=evaluateGear(q,opt)
       if(f.score&&f.score.totalDamage>plan.score.totalDamage){builds=withGear(builds,i,opt);plan={...plan,score:f.score}}
     }
+    if(tune.value){
+      if(n!==generation)throw Error('已更换队伍')
+      const req2={...r,team:builds,warmStarts:[plan.steps]}
+      const again=await callWorker('window_search',req2,()=>searchBattleWindow(req2))
+      if(again.best&&again.best.score.totalDamage>plan.score.totalDamage)plan=again.best
+    }
     return {plan,builds}
   }
   const before=await trial({...req,team:input.team,startResources:input.rotationSettings.startResources})
@@ -160,9 +195,14 @@ async function swap(){
   const detail=reviewRotation({...input,team:after.builds,steps:after.plan.steps,rotationSettings:{...input.rotationSettings,startResources:resources}},req.config)
   if(detail.issue||detail.summary?.totalDamage!==s.totalDamage)throw Error(detail.issue?.message??'复验不一致')
   const buffs=[...new Set(detail.timeline.buffSpans.filter(b=>b.sourceSlot===at).map(b=>b.name))]
-  const summary='同预算原队 '+a.dps+' DPS · 同预算差 '+(s.dps-a.dps)+' · 主控差 '+fmt((s.damageBySlot[driverSlot]-a.damageBySlot[driverSlot])/input.totalSeconds)+' · 替补首大 '+(t==null?'未开':t/10+' 秒')+' · '+after.plan.steps.length+' 步 · '+(buffs.join('、')||'未记录增益')
-  if(n===generation)replacement.value={input:after.builds,plan:after.plan,request:req,summary}
+  const summary='同预算原队 '+a.dps+' DPS · 同预算差 '+(s.dps-a.dps)+' · 主控差 '+fmt((s.damageBySlot[driverSlot]-a.damageBySlot[driverSlot])/input.totalSeconds)+' · 替补个人 '+fmt(s.damageBySlot[at]/input.totalSeconds)+' DPS · 切换 '+s.switches+' 次 · 替补首大 '+(t==null?'未开':t/10+' 秒')+' · '+after.plan.steps.length+' 步 · '+(buffs.join('、')||'未记录增益')
+  if(n===generation)replacement.value={before,input:after.builds,plan:after.plan,request:req,summary}
  }catch(e){if(n===generation)error.value=String(e)}finally{if(n===generation)pending.value=false}
+}
+async function saveBefore(){
+ const z=replacement.value,v=current.value;if(!z||!v)return
+ try{await store.savePlanCopy({...v,team:z.before.builds,steps:z.before.plan.steps},z.before.plan.score.totalDamage,'同位试换 · 原队重排');notice.value='已保存原队重排副本'}
+ catch(e){error.value=String(e)}
 }
 async function apply(save=false){
  const z=replacement.value,v=current.value;if(!z||!v)return
@@ -190,9 +230,9 @@ async function apply(save=false){
  <label><input v-model="tune" type="checkbox">双方全队快速重配</label>
  <button :disabled="pending||!candidate" @click="swap">{{pending?'搜索中…':tune?'双方重配并重搜':'锁定其余三人重搜'}}</button>
  <button v-if="store.jointUndo.value" @click="store.undo()">撤销替换</button></div>
- <small>替补采用本档公开实装。双方各自独立搜索至多 112 次。默认锁定三人，选重配时再逐人一轮理论换装，不移植技能。</small>
+ <small>替补采用本档公开实装。双方各自独立搜索至多 112 次。默认锁定三人，选重配时再逐人一轮理论换装，再同预算各重排 112 次。</small>
  <div v-if="replacement" class="strip">团队 {{replacement.plan.score.dps}} DPS · 比当前轴 {{replacement.plan.score.dps-store.timelineResult.value.dps}} · {{replacement.summary}} · 替补 {{fmt(replacement.plan.score.damageBySlot[slot]/current.totalSeconds)}} · 切人 {{replacement.plan.score.switches}} 次
- <button @click="apply()">应用副本</button><button @click="apply(true)">另存替换</button></div></details>
+ <button @click="apply()">应用副本</button><button @click="saveBefore">另存原队</button><button @click="apply(true)">另存替换</button></div></details>
  <details><summary>跨主控对照 · 中位增幅与组数</summary>
  <button :disabled="scanning" @click="buildMatrix">按当前筛选计算</button> <button v-if="scanning" @click="stopMatrix">取消</button>
  <div v-if="matrix.length" class="scroll"><table><thead><tr><th>站场档位</th><th v-for="k in ids" :key="k">{{name(k)}}</th></tr></thead><tbody>
@@ -208,8 +248,10 @@ async function apply(save=false){
  <button @click="use('trial')">试用并看轴</button><button @click="use('save')">保存为我的方案</button>{{notice}}</div>
  <div class="members-grid"><div v-for="m in detail.check.input.team" :key="m.slot"><BuildSummary :m="m"/><button @click="slot=m.slot">查看贡献</button></div></div>
  <p>{{name(detail.check.input.team[slot].characterId!)}} · 关闭可追踪对外增益后的团队 DPS 损失</p>
- <small>保留自身动作。覆盖注册的增益、敌方减益和启示光环。直接资源回调、未接入的护盾联动等未隔离。各项不能相加。</small>
- <details v-for="x in effects" :key="x.name"><summary>{{x.name}} · {{x.problem||fmt(x.loss)}}</summary>{{x.problem||x.who}} · {{x.first}} · {{x.windows}}</details>
+ <small>保留自身动作。覆盖注册的增益、敌方减益和启示光环。合并关闭包含绝技分享、队友上盾及治疗。个人回釜和谐振积蓄仅为独立诊断。各项不能相加。</small>
+ <details v-for="x in effects" :key="x.name"><summary>{{x.name}} · {{x.problem||fmt(x.loss)}}</summary>{{x.problem||x.who}} · {{x.first}} · {{x.windows}}
+ <p v-if="!x.problem">末态差 · {{x.resource}}</p>
+ <button :disabled="checks[x.id]==='重排中…'" @click="control(x.id)">同预算重排对照</button> {{checks[x.id]}}</details>
  </article>
  <p v-if="!stats.list.length&&!busy">没有至少两名可比队友，请放宽筛选。</p>
  <template v-else><small>相对同组三人基准的中位数，含本人伤害、配装和团队联动。区间为 P25–P75。</small>

@@ -27,6 +27,8 @@ export interface WindowRequest {
   /** The prefix cannot be edited. Seeds and prefixes are never read in blind mode. */
   locked?: RotationStep[]
   warmStarts?: RotationStep[][]
+  /** Ordered intentions only. No timing, legality or score is inherited from a hint. */
+  actionHints?: RotationStep[]
   maxSteps?: number
   diagnostics?: boolean
   /** Explicit finite grid for small exhaustive regression checks. */
@@ -421,6 +423,7 @@ export function searchBattleWindow(q: WindowRequest): WindowSearchReport {
       node = found
     }
   }
+  if (q.actionHints?.length && !limit()) continueRoute(initial, pickProfile(0, random), q.actionHints)
   let stall = 0
   for (let iteration = 0; !limit() && stall < 12; iteration++) {
     const before = report.calls

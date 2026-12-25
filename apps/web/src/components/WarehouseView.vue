@@ -8,6 +8,7 @@ import { createBoxRevelation, ensureDefaultBoxOwnership, getBoxCharacterLevelLim
 import { formatRevelationResearchRank } from '../../../../packages/engine/src/revelationResearch'
 import { warehouseCharacters as characters } from '../../../../packages/engine/src/roster'
 import { usePlayerBoxStore } from '../composables/usePlayerBoxStore'
+import ArchiveImport from './ArchiveImport.vue'
 import AssetPicker from './AssetPicker.vue'
 
 defineProps<{ imagesReady: boolean }>()
@@ -326,6 +327,7 @@ async function importBoxJson() {
 
     <!-- Owned Characters -->
     <div class="char-box-heading">
+      <ArchiveImport/>
       <h3 class="sub-h3">1. 已拥有角色（已选 {{ store.activeBox.value.characters.length }} / {{ warehouseCharacters.length }}）</h3>
       <label class="char-level-cap">
         <span class="muted">最大角色等级</span>

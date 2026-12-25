@@ -146,6 +146,7 @@ const showReleaseMarkers = ref(true)
 const DEFAULT_PX_PER_TICK = 9 // 0.1s = 9px => 1s = 90px
 const MIN_PX_PER_TICK = 3
 const MAX_PX_PER_TICK = 22
+import {focus,pane} from '../composables/teamDesk'
 const pxPerTick = ref<number>(DEFAULT_PX_PER_TICK)
 const tracksScrollRef = ref<HTMLElement | null>(null)
 const tracksCanvasRef = ref<HTMLElement | null>(null)
@@ -1485,7 +1486,8 @@ function exportCsv() {
               <div
                 class="track-label char-status-cell"
                 :class="{ foreground: store.cursorHud.value?.activeSlot === m.slot }"
-                @click="m.characterId && (insertSlot = m.slot)"
+                @click="m.characterId && (insertSlot = focus = m.slot);if(pane!=='换装')pane='装备'"
+                :data-focus="focus===m.slot" tabindex="0" role="button" @keydown.enter="focus=m.slot"
               >
                 <template v-if="m.characterId && CHARACTER_MAP.get(m.characterId) && store.cursorHud.value">
                   <div class="cs-top">

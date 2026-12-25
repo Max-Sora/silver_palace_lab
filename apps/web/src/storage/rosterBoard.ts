@@ -13,10 +13,12 @@ export interface Division {
 export interface Board {
   version: string
   rules: string
+  pool?: string[]
   partial: boolean
   groups: Division[]
   budget: number
   archiveVersion?:string
+  recommend?:Record<string,string>
 }
 export type Metrics = [damage: number, swaps: number, steps: number, overlap: number, ult: number, dps: number, own?: number, field?: number]
 export type CompactRow = [id: string, slots: string, driver: number, regular: Metrics, advanced: Metrics | null, block: string]
@@ -46,15 +48,19 @@ export function parseRow([id,slots,index,regular,advanced,block]:CompactRow):Res
     advanced && advanced[0]<regular[0]) throw Error('全配队索引内容无效')
   return {id, members, leader:members[index],team:[...members].sort().join('-'),block,regular,advanced}
 }
-export function rankTeams(data:Result[],q:Choice,advanced:boolean) {
+export function rankTeams(data:Result[],q:Choice,advanced:boolean,asc=false) {
   const byTeam = new Map<string,Result>()
-  const score = (r:Result) => (advanced && r.advanced || r.regular)[0]
+  const metric = (r:Result) => advanced && r.advanced || r.regular
+  function compare(a:Result,b:Result,invert=false) {
+    const x=metric(a),y=metric(b)
+    return (invert?1:-1)*(x[0]-y[0]) || x[1]-y[1] || x[2]-y[2] || a.id.localeCompare(b.id)
+  }
   for (const r of data) {
     if ((q.driver && q.driver!==r.leader) || q.must.some(k=>!r.members.includes(k)) || q.omit.some(k=>r.members.includes(k))) continue
     const current=byTeam.get(r.team)
-    if (!current || score(r)>score(current) || score(r)===score(current) && r.id<current.id) byTeam.set(r.team,r)
+    if (!current || compare(r,current)<0) byTeam.set(r.team,r)
   }
-  return [...byTeam.values()].sort((a,b)=>score(b)-score(a)||a.team.localeCompare(b.team))
+  return [...byTeam.values()].sort((a,b)=>compare(a,b,asc))
 }
 export async function loadDivision(board: Board, g: Division, signal: AbortSignal) {
   if (board.rules!==__REVIEW_RULES__ || !isHash(board.version) || !isHash(g.index)) throw Error('榜单与引擎版本不一致')
@@ -65,16 +71,26 @@ export async function loadDivision(board: Board, g: Division, signal: AbortSigna
   return rows
 }
 interface Variant { row:PublicTeam;file:TeamFile;overlap:number;ultimates:number }
-interface Batch {rule:string; rows:{id:string;plans:Variant[];calls:number;budget:number;history?:{previous:number[];axes:Array<{dps?:number;step?:number;ms?:number;offset?:number;error?:string;keys:[number,string][]}>}}[]}
-export async function loadBoardPlan(board:Board,g:Division,r:Result,advanced:boolean,signal:AbortSignal) {
-  if (!isHash(r.block)) throw Error('详情地址无效')
-  const response=await fetch(new URL('./presets/roster/'+r.block+'.bin',document.baseURI),{
+export interface ClockHistory {
+ clock?:string;raw?:string
+ compare?:{cold:{dps?:number;calls:number};warm:{dps?:number;calls:number};old:number;seed:number}
+ records?:Array<{moves:number;length?:number;whole?:boolean;failure?:string;shift?:number[];seed?:string}>
+ previous:number[]
+ axes:Array<{dps?:number;step?:number;ms?:number;offset?:number;error?:string;keys:[number,string][]}>
+}
+interface Batch {rule:string; rows:{id:string;plans:Variant[];calls:number;budget:number;history?:ClockHistory}[]}
+export async function readBlock<T>(folder:'roster'|'clock'|'quick'|'recommend',key:string,signal:AbortSignal):Promise<T> {
+  if (!isHash(key)) throw Error('详情地址无效')
+  const response=await fetch(new URL('./presets/'+folder+'/'+key+'.bin',document.baseURI),{
     mode:'same-origin',redirect:'error',credentials:'omit',signal,
   })
   if (!response.ok) throw Error('无法读取榜单详情，请重新选择')
   const bytes=new Uint8Array(await response.arrayBuffer())
-  if (await shaText(bytes)!==r.block) throw Error('榜单详情校验失败')
-  const block:Batch=await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json()
+  if (await shaText(bytes)!==key) throw Error('榜单详情校验失败')
+  return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).json()
+}
+export async function loadBoardPlan(board:Board,g:Division,r:Result,advanced:boolean,signal:AbortSignal) {
+  const block=await readBlock<Batch>('roster',r.block,signal)
   const item=block.rows.find(v=>v.id===r.id)
   const route=advanced && r.advanced ? 1 : 0
   const pick=item?.plans?.[route]

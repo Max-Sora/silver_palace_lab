@@ -1,4 +1,5 @@
 import '../storage/legacyEquipment'
+import {mixWindow,type MixRequest} from '../storage/mixedGear'
 import {
   ENEMY_MAP,
   getDefaultEnemy,
@@ -7,7 +8,7 @@ import {
   optimizeTimeline,
   rankLoadoutForSlot,
   rankWindowGear,
-  searchBattleWindow,
+  searchBattleWindow, withoutOutgoing,
   optimizeWindowGear,
 } from '@sp-lab/engine'
 import type {
@@ -30,6 +31,8 @@ import type {
 export type WorkerRequest =
   | { id: number; type: 'window_loadout'; payload: WindowGearInput }
   | { id: number; type: 'window_gear'; payload: { request: JointRequest; rank?: CharacterLoadoutRankingResult } }
+  | { id: number; type:'mixed_gear';payload:MixRequest }
+  | { id: number; type:'support_control';payload:{slot:number;effect?:string;request:WindowRequest} }
   | { id: number; type: 'window_search'; payload: WindowRequest }
   | {
       id: number
@@ -67,6 +70,16 @@ export type WorkerRequest =
 self.onmessage = (event: MessageEvent<WorkerRequest>) => {
   const req = event.data
   try {
+    if(req.type==='mixed_gear'){
+      self.postMessage({id:req.id,ok:true,result:mixWindow(req.payload)})
+      return
+    }
+    if(req.type==='support_control'){
+      const {slot,effect,request}=req.payload
+      const result=withoutOutgoing(slot,effect,()=>searchBattleWindow(request))
+      self.postMessage({id:req.id,ok:true,result})
+      return
+    }
     if (req.type === 'window_loadout' || req.type === 'window_gear' || req.type === 'window_search') {
       const result = req.type === 'window_loadout' ? rankWindowGear(req.payload)
         : req.type === 'window_search' ? searchBattleWindow(req.payload)

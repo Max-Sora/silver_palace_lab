@@ -5,6 +5,7 @@ import { CHARACTER_MAP } from '@sp-lab/engine'
 import { useLabStore } from '../composables/useLabStore'
 import CopyShareCode from './CopyShareCode.vue'
 
+import {backToTeams,desk} from '../composables/teamDesk'
 const store = useLabStore()
 const { trial, activePage, team, fixedInput, planTitle, planNote, timelineResult } = store
 const driver = computed(() => team.value.find(m => m.characterId === store.preferredDriver.value)?.characterId || undefined)
@@ -25,7 +26,7 @@ async function keepTrial() {
   saveError.value = ''
   try {
     const copy = await store.saveCurrentPlan(planTitle.value,planNote.value,true)
-    if (trial.value===before) store.loadSavedPlan(copy,target)
+    if(trial.value===before){if(desk.value)saveError.value='副本已保存';else store.loadSavedPlan(copy,target)}
   } catch(e) { saveError.value=e instanceof Error?e.message:'保存失败' }
   finally { saving.value=false }
 }
@@ -42,7 +43,7 @@ const opening = computed(() => {
 <template>
   <aside class="trial-bar" aria-label="工作区试算">
     <div class="context">
-      <button v-if="publicTeamsEnabled" class="btn btn-sm" @click="activePage = 'teams'">预设配队与轴</button>
+      <button v-if="publicTeamsEnabled" class="btn btn-sm" @click="desk?backToTeams():activePage='teams'">预设配队与轴</button>
       <span v-if="driver">主控 · {{ CHARACTER_MAP.get(driver)?.name }}</span>
       <strong v-if="trial || share">{{ trial ? '试用中' : '本机试算' }}</strong>
       <span v-if="trial">{{ trial.source }}</span>
@@ -58,9 +59,9 @@ const opening = computed(() => {
       </button>
       <CopyShareCode v-if="share" :item="share" author="" :disabled="!!timelineResult.warnings.length" />
       <span v-if="saveError" role="alert">{{ saveError }}</span>
-      <button v-if="trial" class="btn btn-sm btn-primary" :disabled="saving||!!timelineResult.warnings.length" @click="keepTrial">保存并编辑副本</button>
+      <button v-if="trial" class="btn btn-sm btn-primary" :disabled="saving||!!timelineResult.warnings.length" @click="keepTrial">{{desk?'保存副本':'保存并编辑副本'}}</button>
       <button v-if="trial" type="button" class="btn btn-sm" title="退出试用并恢复原来的草稿与撤销记录"
-        @click="store.endTrial('teams')">返回榜单并恢复草稿</button>
+        @click="backToTeams()">返回榜单并恢复草稿</button>
     </div>
   </aside>
 </template>

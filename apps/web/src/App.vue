@@ -86,6 +86,11 @@ const pages = {
   catalog: loadPage('catalog'),
 } satisfies Record<NavPage, Component>
 const currentPage = computed(() => pages[activePage.value])
+const DeskView=defineAsyncComponent(()=>import('./components/TeamWorkspace.vue'))
+const shelfSeen=ref(activePage.value==='teams')
+import {watch} from 'vue'
+watch(activePage,p=>{if(p==='teams')shelfSeen.value=true})
+function home(){activePage.value='teams';window.dispatchEvent(new Event('sp-home'))}
 
 const PublishPlazaModal = canPublish
   ? defineAsyncComponent(() => import('./components/PublishPlazaModal.vue'))
@@ -96,13 +101,12 @@ const SettingsModal = defineAsyncComponent(() => import('./components/SettingsMo
 const MechanicsNotesDialog = defineAsyncComponent(() => import('./components/MechanicsNotesDialog.vue'))
 
 const navItems: Array<{ id: NavPage; label: string }> = [
-  { id: 'plaza', label: '轴广场' },
-  ...(publicTeamsEnabled ? [{ id: 'teams' as const, label: '公共配队' }] : []),
+  ...(publicTeamsEnabled ? [{ id: 'teams' as const, label: '配队排行榜' }] : []),
   ...(publicTeamsEnabled ? [{ id:'support' as const, label:'辅助榜' }] : []),
   { id: 'growth',label:'角色养成' },
   { id: 'optimizer', label: '仓库与寻优' },
-  { id: 'build', label: '配装工作台' },
-  { id: 'timeline', label: '排轴时间轴' },
+  { id: 'timeline', label: '配装与排轴' },
+  { id: 'plaza', label: '轴广场' },
   { id: 'catalog', label: '图鉴与连招' },
 ]
 
@@ -116,7 +120,7 @@ onUnmounted(() => {
 <template>
   <div class="app-shell">
     <header class="topbar">
-      <div class="brand">
+      <div class="brand" role="button" tabindex="0" @click="home" @keydown.enter="home" style="cursor:pointer">
         <span>白银之城排轴实验室</span>
         <span class="brand-badge">
           {{ meta.gameVersion }} · <time :datetime="updateDate" title="网站更新日期（北京时间）">{{ updateDate }}</time>
@@ -151,8 +155,11 @@ onUnmounted(() => {
     </header>
 
     <main class="main-container">
-      <TrialBar v-if="TrialBar && (activePage === 'build' || activePage === 'timeline')" />
-      <component :is="currentPage" />
+      <div v-if="shelfSeen&&publicTeamsEnabled" v-show="activePage==='teams'" class="team-list-page">
+        <component :is="pages.teams" />
+      </div>
+      <DeskView v-if="activePage==='timeline'||activePage==='build'"/>
+      <component v-else-if="activePage!=='teams'||!publicTeamsEnabled" :is="currentPage" />
     </main>
 
     <SettingsModal v-if="settingsOpen" />

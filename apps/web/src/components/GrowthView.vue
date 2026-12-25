@@ -4,7 +4,8 @@ import {CHARACTER_MAP,investmentTracks,evaluateGear,withGear,measureInputs,optim
 import {workSlot,focusBuild,publicTeamsEnabled}from '../composables/workspaceNavigation'
 import {useLabStore}from '../composables/useLabStore'
 import {getCatalog,getPreset,type Preset}from '../storage/presetCatalog'
-import {callWorker}from '../workers/engineClient'
+import {gearTask as callWorker,cancelGear}from '../storage/gearCache'
+const owner=Symbol()
 import type {FindingSample} from '../storage/presetCatalog'
 import DiscoveryPanel from './DiscoveryPanel.vue'
 import WindowGearPanel from './WindowGearPanel.vue'
@@ -64,6 +65,7 @@ const next=computed(()=>q.value?tracks.value.flatMap(t=>{
  return [{t,c,delta}]
 }).sort((a,b)=>(b.delta??-Infinity)-(a.delta??-Infinity)):[])
 function clear(){
+ cancelGear(owner)
  last++;compare.value=undefined;pending.value=error.value=''
 }
 watch([q,track],clear)
@@ -74,7 +76,7 @@ async function replan(c?:GearChoice){
  const choices=(c?[c]:track.value.options).filter(x=>x!==track.value.options[track.value.current])
  const req={...q.value,choices,budget:16,seed:103,rounds:1 as const}
  try{
-  const result=await callWorker('window_gear',{request:req},()=>optimizeWindowGear(req))
+  const result=await callWorker('window_gear',{request:req},()=>optimizeWindowGear(req),owner)
   if(n===last)compare.value=result
  }catch(e){if(n===last)error.value=String(e)}finally{if(n===last)pending.value=''}
 }

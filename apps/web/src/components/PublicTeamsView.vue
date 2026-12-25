@@ -3,11 +3,13 @@ import { reactive, ref } from 'vue'
 import { initialQuery } from '../storage/presetCatalog'
 const q = reactive(initialQuery())
 const page = ref(1)
-const tab = ref('常用档')
+const tab = ref(new URLSearchParams(location.search).has('preset')||new URLSearchParams(location.search).has('board')?'全部档案':'配队排行榜')
 import { emptyChoice } from '../storage/rosterBoard'
 const selection = ref(emptyChoice())
 </script>
 <script setup lang="ts">
+import {installDesk,enter,presetRoute,loadError} from '../composables/teamDesk'
+import RankHome from './RankHome.vue'
 import { computed, defineAsyncComponent, onBeforeUnmount, shallowRef, watch } from 'vue'
 import { CHARACTER_MAP, ACTION_MAP, ENEMY_MAP, MOTIVE_MAP, computeTeamStats, createDefaultFormulaConfig } from '@sp-lab/engine'
 import { useLabStore } from '../composables/useLabStore'
@@ -22,6 +24,8 @@ const BoardView = defineAsyncComponent(() => import('./RosterBoard.vue'))
 const Pilot = defineAsyncComponent(() => import('./PilotTeamsView.vue'))
 const remote = import.meta.env.VITE_PILOT_FEED === '1'
 const store = useLabStore()
+const showRank=ref(tab.value==='配队排行榜')
+watch(tab,t=>{if(t==='配队排行榜')showRank.value=true})
 const catalog = shallowRef<Catalog>()
 const err = ref(''), msg = ref(''), busy = ref(''), code = ref('')
 const preview = shallowRef<Awaited<ReturnType<typeof decodeShareCode>>>()
@@ -32,7 +36,7 @@ const past = shallowRef<HistoryItem[]>([])
 const archived = computed(() => tab.value === '历史对照')
 const groups = computed(() => catalog.value?.groups.filter(g => !archived.value || g.shard) ?? [])
 const profile = computed(() => groups.value.find(g => g.id === q.group))
-const tabs = computed(() => ['常用档', ...(catalog.value?.board ? ['全配队榜'] : []), '全部档案', '我的方案', ...(catalog.value?.groups.some(g => g.shard) ? ['历史对照'] : []),
+const tabs = computed(() => ['配队排行榜','常用档','历史与研究', ...(catalog.value?.board ? ['全配队榜'] : []), '全部档案', '我的方案', ...(catalog.value?.groups.some(g => g.shard) ? ['历史对照'] : []),
   ...(catalog.value?.blocked?.length ? ['待迁移'] : []), ...(remote ? ['试点榜'] : [])])
 const entries = computed(() => catalog.value?.entries ?? [])
 const names = (id: string) => CHARACTER_MAP.get(id)?.name ?? id
@@ -68,19 +72,46 @@ const choice = computed({
 function applies(ids:string[]) {
   return selection.value.must.every(id=>ids.includes(id)) && !selection.value.omit.some(id=>ids.includes(id))
 }
-const results = computed(() => {
-  const hits = new Map<string, Preset>()
-  const filter = { ...q, group: profile.value?.alias || q.group }
-  for (const p of entries.value) {
-    if (tab.value === '常用档' && !common.value.some(g => g.id === p.group)) continue
-    if (!hits.has(p.ref) && matchesPreset(p, filter) && applies(p.row.members.map(m=>m.id))) hits.set(p.ref, p)
-  }
-  const list = [...hits.values()]
-  if (tab.value === '常用档') list.sort((a,b) =>
-    Number(b.title.includes('综合首选')) - Number(a.title.includes('综合首选')) ||
-    priority(a) - priority(b))
-  return slicePage(list.map(p => variants.value.get(p.ref)?.find(x => x.id === selected[p.ref]) ?? p), page.value)
+const asc=ref(false),source=ref('')
+function better(a:Preset,b:Preset){
+ return b.row.damage/b.row.seconds-a.row.damage/a.row.seconds||a.row.switches-b.row.switches||a.row.steps-b.row.steps||a.id.localeCompare(b.id)
+}
+function model(p:Preset){return p.form==='easy'?'easy':p.row.route}
+function keyFor(p:Preset){
+ const r=p.row
+ return [r.enemyId,r.seconds,r.opening,r.members[r.driver].id,...r.members.map(m=>m.id+'.'+m.potential).sort()].join('/')
+}
+const winners=computed(()=>{
+ const hits=new Map<string,Preset[]>(),filter={...q,form:'',group:profile.value?.alias||q.group}
+ for(const p of entries.value){
+  if(tab.value==='常用档'&&!p.variant)continue
+  if(tab.value==='历史与研究'&&p.variant)continue
+  if(tab.value==='常用档'&&!common.value.some(g=>g.id===p.group))continue
+  if(!matchesPreset(p,filter)||!applies(p.row.members.map(m=>m.id))||q.form&&model(p)!==q.form)continue
+  if(source.value==='base'&&p.variant==='V6 联合优化')continue
+  if(source.value==='cap'&&p.row.members.some(m=>(MOTIVE_MAP.get(m.motive??'')?.rarity??9)>4||Number(m.refinement)>1))continue
+  const k=keyFor(p),list=hits.get(k)??[]
+  list.push(p);hits.set(k,list)
+ }
+ return [...hits.values()].map(v=>v.sort(better)).sort((a,b)=>asc.value?-better(a[0],b[0]):better(a[0],b[0]))
 })
+const results=computed(()=>slicePage(winners.value.map(v=>v[0]),page.value,10))
+const siblings=computed(()=>new Map(winners.value.map(v=>[v[0].id,v])))
+const deskRows=computed(()=>winners.value.map(v=>({anchor:v[0].id,routes:v.map(presetRoute)})))
+function openDesk(p:Preset,at?:number){
+ const i=winners.value.findIndex(v=>v.some(x=>x.id===p.id))
+ const list=i<0?[{anchor:p.id,routes:(variants.value.get(p.ref)??[p]).map(presetRoute)}]:deskRows.value
+ void enter(list,Math.max(i,0),presetRoute(p),at)
+}
+function browse(t:string){
+ go(t==='预设配队'?'常用档':t)
+ if(!catalog.value)void start()
+}
+function home(){go('配队排行榜');window.scrollTo(0,0)}
+window.addEventListener('sp-home',home)
+const uninstall=installDesk()
+onBeforeUnmount(()=>{uninstall();window.removeEventListener('sp-home',home)})
+watch([asc,source],()=>page.value=1)
 const historyRows = computed(() => slicePage(past.value.filter(r => matchesTeam(r,q) && applies(r.members.map(m=>m.id)) && r.id.includes(q.search.trim())),page.value))
 const blockedRows = computed(() => slicePage((catalog.value?.blocked ?? []).filter(r => !q.group || r.group===q.group),page.value))
 const pager = computed(() => archived.value ? historyRows.value : tab.value === '待迁移' ? blockedRows.value : results.value)
@@ -111,8 +142,8 @@ onBeforeUnmount(cancel)
 function go(t: string, group = '') {
   cancel()
   selection.value=emptyChoice()
-  tab.value = t
-  Object.assign(q, t === '常用档' && !group ? initialQuery() : clearQuery(), {group})
+  tab.value = t;source.value=''
+  Object.assign(q, t === '常用档' && !group ? {...initialQuery(),form:''} : clearQuery(), {group})
   if (t === '历史对照' && !group) q.group = groups.value[0]?.id ?? ''
   page.value = 1
 }
@@ -169,8 +200,8 @@ async function start() {
     url.searchParams.delete('preset')
     window.history.replaceState(null,'',url)
     go('全部档案',entry.group)
-    q.search = entry.id
-    await use(entry,'trial')
+    q.search = entry.ref
+    openDesk(entry)
   })
 }
 function readShare() {
@@ -180,11 +211,12 @@ function readShare() {
     if (!signal.aborted) preview.value = item
   })
 }
-void start()
+if(tab.value!=='配队排行榜')void start()
 </script>
 
 <template>
-  <section class="shelf" aria-label="预设配队与轴">
+  <RankHome v-if="showRank" v-show="tab==='配队排行榜'" @browse="browse"/>
+  <section v-if="tab!=='配队排行榜'" class="shelf"  aria-label="预设配队与轴">
     <div class="card controls">
       <header><h2>预设配队与轴</h2><nav aria-label="目录分区">
         <button v-for="t in tabs" :key="t" :aria-pressed="t===tab" @click="go(t)">{{ t }}</button>
@@ -195,14 +227,16 @@ void start()
           <button v-if="entries.some(p=>p.edition)" @click="go('全部档案');q.search='系列转制'">启示转制</button>
         </div>
         <div class="line">
-          <select aria-label="档案" :value="q.group" @change="go(tab==='常用档'?'全部档案':tab,($event.target as HTMLSelectElement).value)">
+          <select v-model="asc" aria-label="团队排序"><option :value="false">团队 DPS ↓</option><option :value="true">团队 DPS ↑</option></select>
+          <select v-model="source" aria-label="版本限制"><option value="">全部版本</option><option value="base">仅原装</option><option value="cap">动机 ≤4★ R1</option></select>
+          <select aria-label="档案"  :value="q.group" @change="go(tab==='常用档'?'全部档案':tab,($event.target as HTMLSelectElement).value)">
             <option v-if="!archived" value="">{{ tab==='常用档'?'全部常用档':'全部档案' }}</option>
             <optgroup v-for="s in distinct(groups.map(g=>g.section))" :key="s" :label="s">
               <option v-for="g in groups.filter(g=>g.section===s)" :key="g.id" :value="g.id">{{ g.label }}</option>
             </optgroup>
           </select>
           <template v-if="tab!=='待迁移'">
-            <select v-if="!archived" v-model="q.form" aria-label="轴类型"><option value="">全部手法</option><option v-for="(v,k) in formName" :key="k" :value="k">{{ v }}</option></select>
+            <select v-if="!archived" v-model="q.form" aria-label="轴类型"><option value="">全部手法</option><option v-for="(v,k) in {regular:formName.regular,advanced:formName.advanced,easy:formName.easy}" :key="k" :value="k">{{ v }}</option></select>
             <select v-if="!archived" v-model="q.seconds" aria-label="时长"><option value="">全部时长</option><option v-for="n in distinct(entries.map(p=>p.row.seconds)).sort((a,b)=>a-b)" :key="n" :value="String(n)">{{ n }} 秒</option></select>
             <select v-if="!archived" v-model="q.opening" aria-label="开局"><option value="">全部开局</option><option value="100">满能</option><option value="0">零能</option></select>
             <input v-model="q.search" type="search" aria-label="搜索" :placeholder="archived?'记录 ID':'角色、名称、预设 ID'" />
@@ -227,6 +261,7 @@ void start()
     </div>
     <p v-if="busy" role="status">正在读取并校验…</p>
     <p v-if="msg" role="status">{{ msg }}</p>
+    <p v-if="loadError" role="alert">{{loadError}}</p>
     <p v-if="err" role="alert" class="failure">{{ err }} <button class="btn" @click="archived?fetchPast():start()">重新读取</button></p>
     <BoardView v-if="catalog?.board && tab==='全配队榜'" :board="catalog.board"/>
     <Pilot v-else-if="remote && tab==='试点榜'" />
@@ -280,17 +315,17 @@ void start()
         </article>
       </template>
       <template v-else>
-        <article v-for="p in results.rows" :key="p.ref" class="card squad" :data-preset="p.id">
-          <header><h3>{{ p.title }}</h3><strong class="score">{{ p.row.dps.toLocaleString() }} <small>DPS</small></strong></header>
+        <article v-for="(p,pi) in results.rows" :key="p.id" tabindex="0" @keydown.enter.self="openDesk(p)" @click="!($event.target as Element).closest('button,a,select,summary,details,.detail,.person')&&openDesk(p)"  class="card squad" :data-preset="p.id">
+          <header><h3>#{{(results.current-1)*10+pi+1}} · {{p.title}} · {{version(p)}} · 实际{{model(p)==='advanced'?'进阶':model(p)==='easy'?'简化':'常规'}}</h3><strong class="score">{{ p.row.dps.toLocaleString() }} <small>DPS</small></strong></header>
           <div class="members">
-            <div v-for="(m,i) in p.row.members" :key="i" class="person" :class="{driver:i===p.row.driver}">
+            <div v-for="(m,i) in p.row.members" :key="i" class="person" tabindex="0" role="button" @click="openDesk(p,i)" @keydown.enter.stop="openDesk(p,i)" :class="{driver:i===p.row.driver}">
               <img :src="CHARACTER_MAP.get(m.id)?.avatarUrl" alt=""/>
               <div><b>{{ names(m.id) }}</b><span>{{ i===p.row.driver?'主控 · ':'' }}P{{ m.potential }} {{ m.motive?'R'+m.refinement:'无动机' }}</span></div>
             </div>
           </div>
           <div class="modes">
-            <button v-for="v in variants.get(p.ref)" :key="v.id" :aria-pressed="p.id===v.id" @click="cancel();selected[p.ref]=v.id">
-              {{ version(v) }}
+            <button v-for="v in siblings.get(p.id)" :key="v.id" :aria-pressed="p.id===v.id" @click="openDesk(v)">
+              {{ version(v) }} · {{v.row.dps.toLocaleString()}} ({{v.row.dps-p.row.dps}})
             </button>
             <button v-if="p.archive" @click="original(p.id,p.archive)">V5 原装原轴</button>
           </div>
@@ -300,7 +335,7 @@ void start()
           <p>{{ ENEMY_MAP.get(p.row.enemyId)?.name }} · {{ p.row.opening?'满能':'零能' }} · {{ p.row.seconds }} 秒 · {{ p.row.steps }} 步 · {{ p.row.switches }} 次切人</p>
           <p><span class="ok">✓ 回放通过</span>　{{ p.row.source }} · {{ p.row.method }} <span v-if="p.form==='advanced'||(p.form==='search' && p.row.seconds<30)"> · 极限样本，留意切人时点</span></p>
           <div class="line">
-            <button class="btn primary" @click="use(p,'trial')">试用并看轴</button>
+            <button class="btn primary" @click="openDesk(p)">看轴与换装</button>
             <button class="btn" @click="use(p,'load')">载入配装和轴</button>
             <button class="btn" @click="use(p)">{{ detail?.id===p.id?'收起':'配装与差异' }}</button>
             <button class="btn btn-sm" @click="use(p,'save')">保存为我的方案</button>
