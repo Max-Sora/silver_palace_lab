@@ -1,8 +1,9 @@
 import { factoryFiles } from '../../scripts/preset-files.mjs'
-import { reviewVersion } from '../../scripts/review-version.mjs'
+import { reviewVersion, loadoutVersion } from '../../scripts/review-version.mjs'
 import { defineConfig, normalizePath, type Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { resolve } from 'node:path'
+import { createReadStream, existsSync } from 'node:fs'
 
 const engineData = normalizePath(resolve(__dirname, '../../packages/engine/src/data')) + '/'
 const actionData = new Set(['actions.json', 'execution-damage.json', 'release-action-resources.json', 'release-new-characters.json'])
@@ -54,6 +55,16 @@ function factoryPlugin(rules: string): Plugin {
     configureServer(server) {
       server.middlewares.use('/presets/', (req, res, next) => {
         const path = (req.url || '').split('?')[0].replace(/^\//, '')
+        // Development only. Never bundle a private workspace or proxy arbitrary paths.
+        const source = process.env.SP_PREVIEW_PRESETS
+        if (source && /^(?:(?:index|home)\.json|(?:team|roster|clock|original|quick|recommend)\/(?:[0-9a-f]{64}\.(?:bin|json)|keys\.json))$/.test(path)) {
+          const file = resolve(source, path)
+          if (!existsSync(file)) { res.statusCode = 404; return res.end() }
+          res.setHeader('Cache-Control', 'no-store')
+          res.setHeader('Content-Type', path.endsWith('.bin') ? 'application/octet-stream' : 'application/json')
+          createReadStream(file).on('error', next).pipe(res)
+          return
+        }
         if (!Object.hasOwn(built(), path)) return next()
         res.setHeader('Content-Type', 'application/json')
         res.end(JSON.stringify(built()[path]))
@@ -72,6 +83,7 @@ export default defineConfig({
   base: './',
   define: {
     __REVIEW_RULES__: JSON.stringify(presetRules),
+    __LOADOUT_RULES__: JSON.stringify(loadoutVersion()),
     __SITE_BUILD_DATE__: JSON.stringify(new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date())),
   },
   plugins: [presetRules && factoryPlugin(presetRules), vue(), engineWorkerEntry(), process.env.VITE_ONLINE_PLAZA === 'toy-structured' && {

@@ -11,12 +11,16 @@ import {
   COMBAT_ROLE_TAGS,
   DATA_META,
   ELEMENTS,
+  GEAR_LEVELS,
+  GEAR_REFINEMENT_LEVELS,
+  GEAR_SLOTS,
   GUIDE_ROSTER,
   ENEMY_MAP,
   MOTIVES,
   MOTIVE_MAP,
   PROFESSION_ICON_MAP,
   REVELATIONS,
+  REVELATION_ENCHANTMENT_PROTECTION,
   SUITS,
   createDefaultFormulaConfig,
   createDefaultMemberBuild,
@@ -27,9 +31,12 @@ import {
   getForegroundReleaseTicks,
   isActionDurationEstimated,
   getRevelationDisplayName,
+  getRevelationProtectionTerms,
   getSkillLevelCap,
+  getStandardSuitGear,
   previewCharacterCombo,
   formatGearAttribute,
+  refineGear,
   isBreakRole,
   type ActionDef,
   type CharacterComboGuide,
@@ -37,9 +44,11 @@ import {
   type WeaponResourceTrack,
 } from '@sp-lab/engine'
 import { useLabStore } from '../composables/useLabStore'
+import catalystAcquisition from '../data/release-catalyst-sources.json'
 import motiveAcquisition from '../data/release-motive-sources.json'
 import CatalogFilterStrip from './CatalogFilterStrip.vue'
 import CatalogCharacterProfile from './CatalogCharacterProfile.vue'
+import CatalogSkillLevelSelect from './CatalogSkillLevelSelect.vue'
 
 const catalogTabs = [
   { id: 'characters', label: '角色信息和天赋' },
@@ -64,6 +73,23 @@ function loadCatalogTab(): CatalogTab {
 
 const store = useLabStore()
 const tab = ref(loadCatalogTab())
+const suitRefinement = ref<number>(5)
+const catalogSuits = computed(() => SUITS.map((suit) => {
+  const pieces = getStandardSuitGear(suit.id)
+  return {
+    ...suit,
+    pieces: GEAR_SLOTS.flatMap((slot) => {
+      const piece = pieces.find((candidate) => candidate.slot === slot)
+      if (!piece) return []
+      const { main, sub } = refineGear(piece, suitRefinement.value)
+      return [{ slot, main: main.map(formatGearAttribute), sub: sub.map(formatGearAttribute) }]
+    }),
+  }
+}))
+const catalogRevelations = REVELATIONS.map((revelation) => ({
+  revelation,
+  protectionTerms: getRevelationProtectionTerms(revelation.enchantmentPools),
+}))
 watch(tab, (entry) => {
   try {
     localStorage.setItem(catalogTabKey, entry)
@@ -166,11 +192,19 @@ async function focusCatalogRow(rowId: string) {
 const catalystElement = ref('')
 const catalystOptions = [{ id: '', name: '全部属性' }, ...[...new Set(CATALYSTS.map(({ element }) => element))]
   .map((name) => ({ id: name, name }))]
-const filteredCatalysts = computed(() => CATALYSTS.filter(({ element }) => !catalystElement.value || element === catalystElement.value))
+const catalystSource = ref('')
+const catalystSources = new Map(Object.entries(catalystAcquisition.sources))
+const catalystSourceOptions = [{ id: '', name: '全部途径' },
+  ...[...new Set([...catalystSources.values()].map(({ category }) => category))].map((name) => ({ id: name, name }))]
+const catalystRows = CATALYSTS.map((catalyst) => ({ catalyst, source: catalystSources.get(catalyst.id) }))
+const filteredCatalysts = computed(() => catalystRows.filter(({ catalyst, source }) =>
+  (!catalystElement.value || catalyst.element === catalystElement.value) &&
+  (!catalystSource.value || source?.category === catalystSource.value),
+))
 
 const catalogFormula = createDefaultFormulaConfig()
 const catalogEnemy = { ...ENEMY_MAP.get('dummy_zero_def')!, maxStun: 1_000_000, resonanceThreshold: 1_000_000 }
-const maxSkillLevel = getSkillLevelCap({ level: 80 })
+const skillLevel = ref(getSkillLevelCap({ level: 80 }))
 const multiplierFormat = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
 watch(
@@ -194,14 +228,13 @@ const comboBuild = computed(() => {
   if (!id) return
   return {
     ...createDefaultMemberBuild(0, id),
-    skillLevels: { basic: maxSkillLevel, skill: maxSkillLevel, ultimate: maxSkillLevel, chain: maxSkillLevel },
     motiveId: null, suitId: null, suitPieceCount: 0, revelationId: null, enableTalents: false,
   }
 })
 const comboPreview = computed(() => {
   const guide = [...selectedCharCombos.value, ...selectedSingleActions.value].find(({ id }) => id === expandedCombo.value)
   return guide && comboBuild.value
-    ? previewCharacterCombo(guide, comboBuild.value, catalogEnemy, catalogFormula)
+    ? previewCharacterCombo(guide, comboBuild.value, catalogEnemy, catalogFormula, { effectiveSkillLevel: skillLevel.value })
     : undefined
 })
 const comboNumberFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })
@@ -214,7 +247,9 @@ const comboSummaries = computed(() => {
   const build = comboBuild.value
   if (!build || tab.value !== 'combos') return new Map<string, ComboPrefix>()
   return new Map(comboGroups.value.flatMap(({ guides }) => guides.map((guide) => [
-    guide.id, previewCharacterCombo(guide, build, catalogEnemy, catalogFormula, { fullOnly: true }).prefixes[0],
+    guide.id, previewCharacterCombo(guide, build, catalogEnemy, catalogFormula, {
+      fullOnly: true, effectiveSkillLevel: skillLevel.value,
+    }).prefixes[0],
   ] as const)))
 })
 const comboMetrics = [
@@ -269,7 +304,7 @@ const selectedCharActions = computed(() => [...(ACTIONS_BY_CHAR.get(selectedChar
   .map((action) => {
     const duration = getEffectiveDurationTicks(action, catalogFormula)
     const release = getForegroundReleaseTicks(action, duration)
-    const levelIndex = maxSkillLevel - 1
+    const levelIndex = skillLevel.value - 1
     const scale = action.scalesLv1To20[levelIndex] ?? action.scalesLv1To20.at(-1) ?? 0
     const resonance = action.resonanceByHitLevel?.reduce((sum, curve) => sum + (curve[levelIndex] ?? curve[0] ?? 0), 0)
       ?? action.resonanceGain
@@ -348,7 +383,7 @@ function switchTimingDescription(action: ActionDef, duration: number, release: n
         <span class="pill" :class="`elem-${selectedComboChar.element}`">{{ selectedComboChar.element }}</span>
         <span class="pill">{{ selectedComboChar.profession }}</span>
         <span v-if="selectedComboChar.roleTag" class="pill pill-accent">{{ selectedComboChar.roleTag }}</span>
-        <span class="muted">基础技能 Lv.{{ maxSkillLevel }}</span>
+        <CatalogSkillLevelSelect v-model="skillLevel" />
       </div>
     </template>
 
@@ -482,7 +517,7 @@ function switchTimingDescription(action: ActionDef, duration: number, release: n
       :simulation="selectedComboChar" :guide-stats="selectedProfileStats" @open-motive="openMotive" @open-action="openAction" />
 
     <div v-else-if="tab === 'motives'" class="catalog-table-scroll">
-      <div class="motive-filters">
+      <div class="catalog-filters">
         <CatalogFilterStrip v-model="motiveProfession" label="动机身份" :options="motiveOptions" />
         <CatalogFilterStrip v-model="motiveSource" label="获取途径" :options="motiveSourceOptions" show-label />
       </div>
@@ -535,78 +570,146 @@ function switchTimingDescription(action: ActionDef, duration: number, release: n
       </table>
     </div>
 
-    <div v-else-if="tab === 'suits'" style="overflow-x: auto">
-      <table class="data-table">
-        <thead>
-          <tr>
-            <th>行装套装</th>
-            <th>阈值门槛</th>
-            <th>2 / 4 件套效果</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="s in SUITS" :key="s.id">
-            <td style="display: flex; align-items: center; gap: 8px">
-              <img v-if="s.iconUrl" :src="s.iconUrl" class="item-ic" alt="" loading="lazy" />
-              <strong>{{ s.name }}</strong>
-            </td>
-            <td>
-              <span v-if="s.threshold" class="pill pill-gold">{{ s.threshold.desc }}</span>
-              <span v-else class="muted">无阈值限制</span>
-            </td>
-            <td class="muted">{{ s.effectText }}</td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-
-    <div v-else-if="tab === 'catalysts'">
-      <CatalogFilterStrip v-model="catalystElement" label="催化剂属性" :options="catalystOptions" />
-      <div class="catalyst-catalog">
-        <article v-for="catalyst in filteredCatalysts" :key="catalyst.id" class="catalyst-card">
-          <div class="catalog-item">
-            <img v-if="catalyst.iconUrl" :src="catalyst.iconUrl" class="item-ic" alt="" loading="lazy" />
-            <div>
-              <h3>{{ catalyst.name }}</h3>
-              <span class="pill" :class="`elem-${catalyst.element}`">{{ catalyst.element }}</span>
-            </div>
-          </div>
-          <p>{{ catalyst.desc }}</p>
-          <small v-if="CATALYST_PREREQUISITES[catalyst.id]" class="muted">
-            装配前置 {{ CATALYST_MAP.get(CATALYST_PREREQUISITES[catalyst.id])?.name }}
-          </small>
-          <small v-if="catalyst.simulationNote" class="muted">{{ catalyst.simulationNote }}</small>
-        </article>
+    <div v-else-if="tab === 'suits'">
+      <div class="suit-catalog-toolbar">
+        <label class="suit-catalog-select">
+          <span>精炼等级</span>
+          <select v-model.number="suitRefinement" class="field-select">
+            <option v-for="level in GEAR_REFINEMENT_LEVELS" :key="level" :value="level">Lv.{{ level }}</option>
+          </select>
+        </label>
+        <small class="muted">5★ · Lv.{{ GEAR_LEVELS[0] }}</small>
+      </div>
+      <div class="catalog-table-scroll">
+        <table class="data-table" aria-label="行装套装图鉴">
+          <thead>
+            <tr>
+              <th>行装套装</th>
+              <th>部位加成</th>
+              <th>阈值门槛</th>
+              <th>2 / 4 件套效果</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="s in catalogSuits" :key="s.id">
+              <td>
+                <div class="catalog-item">
+                  <img v-if="s.iconUrl" :src="s.iconUrl" class="item-ic" alt="" loading="lazy" />
+                  <strong>{{ s.name }}</strong>
+                </div>
+              </td>
+              <td>
+                <dl class="suit-catalog-pieces">
+                  <div v-for="piece in s.pieces" :key="piece.slot">
+                    <dt>{{ piece.slot }}</dt>
+                    <dd v-for="stat in piece.main" :key="stat.label">{{ stat.label }} {{ stat.valueText }}</dd>
+                    <dd v-for="stat in piece.sub" :key="stat.label" class="muted">{{ stat.label }} {{ stat.valueText }}</dd>
+                  </div>
+                </dl>
+              </td>
+              <td>
+                <span v-if="s.threshold" class="pill pill-gold">{{ s.threshold.desc }}</span>
+                <span v-else class="muted">无阈值限制</span>
+              </td>
+              <td class="muted">{{ s.effectText }}</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </div>
 
-    <div v-else style="overflow-x: auto">
-      <table class="data-table">
+    <div v-else-if="tab === 'catalysts'">
+      <div class="catalog-filters">
+        <CatalogFilterStrip v-model="catalystElement" label="元素属性" :options="catalystOptions" show-label />
+        <CatalogFilterStrip v-model="catalystSource" label="获取途径" :options="catalystSourceOptions" show-label />
+      </div>
+      <table class="data-table catalyst-table" aria-label="催化剂图鉴">
         <thead>
           <tr>
-            <th>启示（5 号位）</th>
-            <th>主属性</th>
-            <th>副属性（精炼 Lv.0 → Lv.5）</th>
-            <th>专属描述</th>
+            <th scope="col">催化剂</th>
+            <th scope="col" :title="`公测 ${catalystAcquisition.version} 配置`">获取途径</th>
+            <th scope="col" class="catalyst-effect">效果与装配说明</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="r in REVELATIONS" :key="r.id">
-            <td style="display: flex; align-items: center; gap: 8px">
-              <img :src="r.iconUrl" class="item-ic" alt="" loading="lazy" />
-              <strong>{{ getRevelationDisplayName(r) }}</strong>
-            </td>
-            <td>{{ r.mainStat.label }} {{ formatGearAttribute(r.mainStat).valueText }}</td>
-            <td class="muted">
-              <div v-for="sub in r.substats" :key="sub.label">
-                {{ sub.label }} {{ formatGearAttribute({ key: sub.key, value: sub.levels[0] }).valueText }}
-                → {{ formatGearAttribute({ key: sub.key, value: sub.levels.at(-1) ?? 0 }).valueText }}
+          <tr v-for="{ catalyst, source } in filteredCatalysts" :key="catalyst.id">
+            <td>
+              <div class="catalog-item">
+                <img v-if="catalyst.iconUrl" :src="catalyst.iconUrl" class="item-ic" alt="" loading="lazy" />
+                <div>
+                  <strong>{{ catalyst.name }}</strong>
+                  <span class="pill" :class="`elem-${catalyst.element}`">{{ catalyst.element }}</span>
+                </div>
               </div>
             </td>
-            <td class="muted">{{ r.passiveText }}</td>
+            <td>
+              <span v-if="!source" class="muted">{{ unconfirmedSource }}</span>
+              <template v-else-if="'enemy' in source">
+                <strong>{{ source.category }}</strong>
+                <div>{{ source.location }}</div>
+                <span class="muted">Lv.{{ source.level }} {{ source.enemy }}</span>
+              </template>
+              <template v-else-if="'reputation' in source">
+                <strong>{{ source.quest }}</strong>
+                <div class="muted">声望 {{ source.reputation }} 级</div>
+              </template>
+              <template v-else>
+                <strong>{{ source.category }}</strong>
+                <div>{{ source.chapter }}「{{ source.quest }}」</div>
+              </template>
+            </td>
+            <td class="catalyst-effect">
+              <div>{{ catalyst.desc }}</div>
+              <small v-if="CATALYST_PREREQUISITES[catalyst.id]" class="muted">
+                装配前置 {{ CATALYST_MAP.get(CATALYST_PREREQUISITES[catalyst.id])?.name }}
+              </small>
+              <small v-if="catalyst.simulationNote" class="muted">{{ catalyst.simulationNote }}</small>
+            </td>
+          </tr>
+          <tr v-if="!filteredCatalysts.length">
+            <td colspan="3" class="muted">没有符合筛选条件的催化剂</td>
           </tr>
         </tbody>
       </table>
+    </div>
+
+    <div v-else>
+      <p class="muted revelation-protection-help">附记连续 {{ REVELATION_ENCHANTMENT_PROTECTION }} 次抽到非有效词条后，下次从对应保底列表抽取。</p>
+      <div class="catalog-table-scroll">
+        <table class="data-table" aria-label="启示图鉴">
+          <thead>
+            <tr>
+              <th>启示（5 号位）</th>
+              <th>主属性</th>
+              <th>副属性（精炼 Lv.0 → Lv.5）</th>
+              <th>专属描述</th>
+              <th>保底词条</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="{ revelation: r, protectionTerms } in catalogRevelations" :key="r.id">
+              <td style="display: flex; align-items: center; gap: 8px">
+                <img :src="r.iconUrl" class="item-ic" alt="" loading="lazy" />
+                <strong>{{ getRevelationDisplayName(r) }}</strong>
+              </td>
+              <td>{{ r.mainStat.label }} {{ formatGearAttribute(r.mainStat).valueText }}</td>
+              <td class="muted">
+                <div v-for="sub in r.substats" :key="sub.label">
+                  {{ sub.label }} {{ formatGearAttribute({ key: sub.key, value: sub.levels[0] }).valueText }}
+                  → {{ formatGearAttribute({ key: sub.key, value: sub.levels.at(-1) ?? 0 }).valueText }}
+                </div>
+              </td>
+              <td class="muted">{{ r.passiveText }}</td>
+              <td>
+                <ul v-if="protectionTerms.length" class="revelation-protection-list">
+                  <li v-for="term in protectionTerms" :key="term.id" class="pill">{{ term.name }}</li>
+                </ul>
+                <span v-else class="muted">—</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </div>
   </div>
 </template>
@@ -623,9 +726,25 @@ function switchTimingDescription(action: ActionDef, duration: number, release: n
 }
 .catalog-item { display: inline-flex; align-items: center; gap: 7px; }
 .catalog-table-scroll { overflow-x: auto; }
+.revelation-protection-help { margin: 0 0 8px; font-size: 12px; }
+.revelation-protection-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 12rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.suit-catalog-toolbar, .suit-catalog-select { display: flex; align-items: center; gap: 8px; }
+.suit-catalog-toolbar { margin-bottom: 12px; }
+.suit-catalog-select select { width: auto; }
+.suit-catalog-pieces { display: grid; grid-template-columns: repeat(2, max-content); gap: 8px 16px; margin: 0; }
+.suit-catalog-pieces dt { font-weight: 600; }
+.suit-catalog-pieces dd { margin: 0; }
 .catalog-motive-focused td, .catalog-action-row:focus td { background: var(--accent-soft); }
-.motive-filters { display: grid; gap: 6px; margin-bottom: 12px; }
-.motive-filters :deep(.catalog-filter) { margin: 0; }
+.catalog-filters { display: grid; gap: 6px; margin-bottom: 12px; }
+.catalog-filters :deep(.catalog-filter) { margin: 0; }
 .motive-source-cell { min-width: 10rem; }
 .motive-source-list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
 .motive-refinement-value {
@@ -636,11 +755,23 @@ function switchTimingDescription(action: ActionDef, duration: number, release: n
 .action-multiplier { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .combo-char-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px; }
 .combo-detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 14px; }
-.combo-panel, .catalyst-card { min-width: 0; padding: 12px; border-radius: 10px; background: var(--bg-subtle); border: 1px solid var(--border-subtle); }
-.catalyst-catalog { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 10px; }
-.catalyst-card h3 { margin: 0 0 5px; font-size: 14px; }
-.catalyst-card p { margin: 10px 0 0; line-height: 1.6; white-space: pre-line; }
-.catalyst-card small { display: block; margin-top: 4px; }
+.combo-panel { min-width: 0; padding: 12px; border-radius: 10px; background: var(--bg-subtle); border: 1px solid var(--border-subtle); }
+.catalyst-table { line-height: 1.6; }
+.catalyst-table th:first-child { width: 8rem; }
+.catalyst-table th:nth-child(2) { width: 13rem; }
+.catalyst-table .catalog-item { white-space: nowrap; vertical-align: middle; }
+.catalyst-table .catalog-item strong { display: block; margin-bottom: 3px; }
+.catalyst-effect div { white-space: pre-line; }
+.catalyst-effect small { display: block; margin-top: 4px; }
+@media (max-width: 720px) {
+  .catalyst-table, .catalyst-table thead, .catalyst-table tbody { display: block; }
+  .catalyst-table tr { display: grid; grid-template-columns: 7.5rem 1fr; align-items: center; }
+  .catalyst-table th:first-child, .catalyst-table th:nth-child(2) { width: auto; }
+  .catalyst-table th.catalyst-effect { display: none; }
+  .catalyst-table td:not(.catalyst-effect, [colspan]) { border-bottom: none; }
+  .catalyst-table td.catalyst-effect, .catalyst-table td[colspan] { grid-column: 1 / -1; }
+  .catalyst-table td.catalyst-effect { padding-top: 0; padding-bottom: 12px; }
+}
 @media (max-width: 840px) { .combo-detail-grid { grid-template-columns: 1fr; } }
 .combo-list {
   display: flex;

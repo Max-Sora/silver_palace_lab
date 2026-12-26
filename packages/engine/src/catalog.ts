@@ -9,12 +9,15 @@ import guideExperiments from './data/guide-v3-experiments.json'
 import { clamp } from './fixed'
 import { applyExecutionProfile } from './executionDamage'
 import { addAshleySweepVariants, annotateActionTiming, applyReleaseActionResources } from './releaseActionResources'
-import { addAlfSlideVariants, alfPublicActions } from './alfActions'
+import { ALF_MORGANE_ENTRY, addAlfMorganeEntry, addAlfSlideVariants, alfPublicActions } from './alfActions'
+import { addFirthoShortCharge } from './firthoActions'
+import { addMorganeReturn } from './morganeActions'
 import {
   CYNTHIA_HIGHLIGHT_CONTINUE, CYNTHIA_HIGHLIGHT_LEAP, CYNTHIA_LEAP, CYNTHIA_LEAP_CONTINUE, cynthiaLeapWindows,
 } from './cynthiaLeaps'
 import { cancelActionTail } from './actionHitSelection'
 import { applyPublicSkillActions } from './publicSkillActions'
+import { applyActionTimingPreset } from './actionTimingProfiles'
 import { getCharacterGrowth, getReleaseTalentAttributes, NORMAL_HIT_BASE_REACTOR } from './talents'
 import type {
   ActionDef,
@@ -217,13 +220,16 @@ const detachDodges: ActionDef[] = parryActions.map((action) => ({
   durationTicks: 4, staminaCost: 20, staminaThreshold: 1, weaponResources: undefined,
 }))
 
+export const SWITCH_CHARACTER_ACTION_ID = 'manual_switch'
+
 export const OLD_ASHLEY_PURSUIT_STEP = '1501_15014202_BasicAttack'
 const legacyAshleyPursuit = unpackedActions.find(({ id }) => id === OLD_ASHLEY_PURSUIT_STEP)!
 
 export const ACTIONS = [...addAlfSlideVariants(addAshleySweepVariants(applyPublicSkillActions(alfPublicActions(unpackedActions))
   .filter(({ id }) => id !== OLD_ASHLEY_PURSUIT_STEP).map(applyReleaseActionResources))),
   ...newReleases.flatMap(({ actions }) => actions.map(applyReleaseActionResources)), ...parryActions, ...detachDodges]
-  .map(annotateActionTiming).flatMap(addCynthiaLeapContinuations)
+  .map(annotateActionTiming).map(applyActionTimingPreset).flatMap(addCynthiaLeapContinuations)
+  .flatMap(addFirthoShortCharge).flatMap(addAlfMorganeEntry).flatMap(addMorganeReturn)
 
 export function isPerfectDodgeAction(action: ActionDef): boolean {
   return action.inputKey.startsWith('极限闪避后') || action.id.endsWith('_perfect_dodge')
@@ -231,7 +237,8 @@ export function isPerfectDodgeAction(action: ActionDef): boolean {
 
 export function canAutoScheduleAction(action: ActionDef): boolean {
   // Cordelia's dash attack can be performed without an incoming enemy attack.
-  return !action.combatUnavailableReason && !action.requiresEnemyAttack &&
+  return action.durationSource !== 'placeholder' && !action.combatUnavailableReason && !action.requiresEnemyAttack &&
+    action.id !== SWITCH_CHARACTER_ACTION_ID && action.id !== ALF_MORGANE_ENTRY &&
     action.skillType !== 'Parry' && (!action.inputKey.startsWith('Shift') || action.id === '1011_10111001_BasicAttack')
 }
 
@@ -248,6 +255,12 @@ export const GUIDE_EXPERIMENT_ROOMS = guideExperiments
 
 export const CHARACTER_MAP = new Map<string, CharacterDef>(CHARACTERS.map((c) => [c.id, c]))
 export const ACTION_MAP = new Map<string, ActionDef>(ACTIONS.map((a) => [a.id, a]))
+// A manual input shared by all party slots, kept out of the character and search action lists.
+ACTION_MAP.set(SWITCH_CHARACTER_ACTION_ID, {
+  ...parryActions[0], id: SWITCH_CHARACTER_ACTION_ID, skillId: SWITCH_CHARACTER_ACTION_ID, characterId: '',
+  name: '切人', shortName: '切人', inputKey: '切人', skillType: 'AssistantAttack',
+  durationTicks: 0, durationSource: 'unpacked_clock', weaponResources: undefined,
+})
 // Accept the obsolete ID in saved plans. Timing normalization drops the duplicate input.
 ACTION_MAP.set(OLD_ASHLEY_PURSUIT_STEP, { ...legacyAshleyPursuit, combatUnavailableReason: '追击由淬火战技自动触发' })
 

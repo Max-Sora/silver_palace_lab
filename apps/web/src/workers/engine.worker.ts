@@ -1,4 +1,5 @@
 import '../storage/legacyEquipment'
+import {runStudy,type WireInput} from '../storage/localStudy'
 import {mixWindow,type MixRequest} from '../storage/mixedGear'
 import {
   ENEMY_MAP,
@@ -29,6 +30,7 @@ import type {
 } from '@sp-lab/engine'
 
 export type WorkerRequest =
+  | { id: number; type:'joint_study'; payload:WireInput }
   | { id: number; type: 'window_loadout'; payload: WindowGearInput }
   | { id: number; type: 'window_gear'; payload: { request: JointRequest; rank?: CharacterLoadoutRankingResult } }
   | { id: number; type:'mixed_gear';payload:MixRequest }
@@ -70,6 +72,11 @@ export type WorkerRequest =
 self.onmessage = (event: MessageEvent<WorkerRequest>) => {
   const req = event.data
   try {
+    if(req.type==='joint_study'){
+      const result=runStudy(req.payload,progress=>self.postMessage({id:req.id,progress}))
+      self.postMessage({id:req.id,ok:true,result})
+      return
+    }
     if(req.type==='mixed_gear'){
       self.postMessage({id:req.id,ok:true,result:mixWindow(req.payload)})
       return

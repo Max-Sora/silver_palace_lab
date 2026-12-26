@@ -4,7 +4,7 @@ import {
   ACTIONS_BY_CHAR, ACTION_MAP, ENEMY_MAP, canRecommendRotation, computeTeamCatalystPower, createDefaultFormulaConfig,
   createDefaultMemberBuild, createStarterPlayerBox, ensureDefaultBoxOwnership, equipGear, findRotationImprovements, getEquippedGear,
   getStandardSuitGear, optimizeFromPlayerBox, optimizeTimeline, retryRepeatableRotations, searchTeamRotations,
-  simulateTimeline, teamActionCoverage,
+  simulateTimeline, teamActionCoverage, replayRotation, visualEndTickForBattleDuration,
 } from '../src'
 import type { OptimizerProgress, RotationStep, TeamMemberBuild } from '../src'
 import { compareTeamPlans } from '../src/rotationSearch'
@@ -64,10 +64,10 @@ it('can fund all four ultimates through a longer rotation without breaking the e
   expect(rotation.timeline.rotationBalance?.repeatability).toMatchObject({ rounds: 2, warnings: [] })
 }, 180_000)
 
-it('generates a short four-ultimate cycle directly from an empty timeline', () => {
+it('generates a short four-ultimate cycle directly from an empty timeline', async () => {
   const team = fundedOpeningFixture.team as TeamMemberBuild[]
   const enemy = ENEMY_MAP.get(fundedOpeningFixture.enemyId)!
-  const result = optimizeTimeline({
+  const result = await runSearch('optimizeTimeline', {
     team, enemy, formulaConfig: createDefaultFormulaConfig(), objective: 'repeatable',
     steps: [], endTick: 0, preferredPolicy: 'damage',
   })
@@ -79,7 +79,7 @@ it('generates a short four-ultimate cycle directly from an empty timeline', () =
   expect(rotation.timeline.totalSeconds).toBeLessThan(50)
   expect(rotation.timeline.dps).toBeGreaterThan(5000)
   expect(rotation.timeline.rotationBalance?.repeatability?.warnings).toEqual([])
-}, 90_000)
+}, 240_000)
 
 it('finds a closed standard axis on fixed gear when the four-cast route is too expensive', async () => {
   const team = ['1501', '1505', '1011', '1003'].map((id, slot) => ({ ...createDefaultMemberBuild(slot, id), level: 60 }))
@@ -121,7 +121,18 @@ it('keeps recorded five-star revelations in the three-star warehouse and finds t
   expect(candidate?.team.map(({ characterId }) => characterId).sort()).toEqual([...lockedCharacterIds].sort())
   expect(candidate).toBeDefined()
   expect(canRecommendRotation({ ...candidate, ruleHits: {} })).toBe(true)
-  expect(candidate.timeline.rotationBalance?.repeatability).toEqual({ rounds: 2, warnings: [] })
+  // Closing the carried resource loop may take a third pass before a HUD
+  // state repeats. Re-run the real steps and verify convergence, not a fixed retry count.
+  const proof = candidate.timeline.rotationBalance!
+  expect(proof.sustainable).toBe(true)
+  expect(proof.repeatability?.warnings).toEqual([])
+  expect(proof.repeatability!.rounds).toBeGreaterThanOrEqual(2)
+  expect(proof.repeatability!.rounds).toBeLessThanOrEqual(16)
+  const rerun = replayRotation(candidate.team, candidate.steps, ENEMY_MAP.get(fundedOpeningFixture.enemyId)!,
+    createDefaultFormulaConfig(), visualEndTickForBattleDuration(candidate.steps, createDefaultFormulaConfig(), candidate.timeline.totalTicks),
+    { mode: 'repeatable' })
+  expect(rerun.rotationBalance?.repeatability).toEqual(proof.repeatability)
+  expect(rerun.totalDamage).toBe(candidate.timeline.totalDamage)
   expect(candidate.timeline.dps).toBeGreaterThanOrEqual(5846)
 }, 480_000)
 
@@ -153,7 +164,7 @@ it('tries owned catalysts with smart rotation gear adjustments and ranks the act
   const team = ['1001', '1008'].map((id, slot) => ({ ...createDefaultMemberBuild(slot, id), level: 60,
     motiveId: null, suitId: null, suitPieceCount: 0, gearIds: [], revelationId: null, catalystIds: [] }))
   const formulaConfig = { ...createDefaultFormulaConfig(), initialReactorEnergy: 100, maxTeamCatalystPower: 3 }
-  const request = { team, formulaConfig, enemy: { ...ENEMY_MAP.get('dummy_zero_def')!, maxHp: 21_000 },
+  const request = { team, formulaConfig, enemy: { ...ENEMY_MAP.get('dummy_zero_def')!, maxHp: 23_000 },
     endTick: 0, objective: 'kill', preferredPolicy: 'swap', steps: [] as RotationStep[] } as const
   const box = { ...createStarterPlayerBox(), motives: [], revelations: [], availableSuitIds: [], availableCatalystIds: ['21501037'] }
   const [fixed] = optimizeTimeline(request).candidates
@@ -168,6 +179,12 @@ it('tries owned catalysts with smart rotation gear adjustments and ranks the act
   expect(computeTeamCatalystPower(fitted.team!)).toBeLessThanOrEqual(3)
   expect(fitted.timeline.buffSpans).toContainEqual(expect.objectContaining({ id: 'catalyst_21501037', sourceSlot: 1 }))
   expect(fitted.timeline.enemyKill!.tick).toBeLessThan(fixed.timeline.enemyKill!.tick!)
+  // The updated clock puts both 21k kills on the same hit. No time gain there.
+  const tie = { ...request, enemy: { ...request.enemy, maxHp: 21_000 } }
+  const tieBaseline = optimizeTimeline(tie).candidates[0]
+  const tieFitted = optimizeTimeline({ ...tie, loadoutInventory: { box, enforceUniqueGear: true } }).candidates[0]
+  expect(tieFitted.timeline.enemyKill?.tick).toBe(tieBaseline.timeline.enemyKill?.tick)
+  expect(tieFitted.team).toBeUndefined()
   expect(team.every(({ catalystIds }) => !catalystIds.length)).toBe(true)
 }, 120_000)
 

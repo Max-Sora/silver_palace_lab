@@ -47,4 +47,8 @@ strong{position:absolute;right:-3px;top:-4px;color:white;background:var(--accent
 [data-state="排除"] strong{background:var(--danger)}
 b{color:var(--accent)}em{color:var(--danger);font-style:normal}
 @media(max-width:640px){.faces{display:flex;flex-wrap:wrap;gap:6px}.faces button{padding:2px}.faces img{width:32px;height:32px}.faces span{display:none}.strip{font-size:11px;gap:4px}.strip span{order:3;width:100%}}
+.strip,.faces button{font-size:.875rem}
+.faces button,.strip button{min-height:44px;min-width:44px}
+.faces img{width:38px;height:38px}
+@media(max-width:640px){.faces button{justify-content:center;padding:2px}}
 </style>

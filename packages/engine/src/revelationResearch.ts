@@ -54,6 +54,18 @@ export const REVELATION_RESEARCH_MAP = new Map(REVELATION_RESEARCH_TERMS.map((te
 const choicesById = new Map(REVELATION_RESEARCH_TERMS.map((term) => [term.id,
   term.skills ? term.values : term.values.map((_, index) => index)]))
 
+export function getRevelationProtectionTerms(pools: readonly number[] = []) {
+  const eligible = new Set(pools.flatMap((id) => (REVELATION_ENCHANTMENT_POOLS[id] ?? [])
+    .filter(([, weight, effective]) => effective && weight > 0).map(([term]) => term)))
+  return REVELATION_RESEARCH_TERMS.filter(({ id }) => eligible.has(id))
+}
+
+/** All positive-weight draws, not just the subset marked for pity. */
+export function legalResearchTerms(pools: readonly number[] = []) {
+  return new Set(pools.flatMap(pool=>(REVELATION_ENCHANTMENT_POOLS[pool]??[])
+    .filter(([,weight])=>weight>0).map(([id])=>id)))
+}
+
 export function getRevelationResearchLevels(id: string): readonly number[] {
   return choicesById.get(id) ?? []
 }

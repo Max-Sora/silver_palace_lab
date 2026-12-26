@@ -3,10 +3,10 @@ import { ACTIONS_BY_CHAR, ENEMY_MAP, calculationTickFromVisual, replayRotation, 
   visualEndTickForBattleDuration } from '@sp-lab/engine'
 import { config, example } from './pilot.fixture'
 
-function sequence() {
+function sequence(handoff = 6) {
   const input = example()
   const a2 = ACTIONS_BY_CHAR.get(input.team[0].characterId!)!.find(a => a.shortName === 'A2')!
-  input.steps.push({ ...input.steps[0], id: 'second', startTick: 5, actionId: a2.id })
+  input.steps.push({ ...input.steps[0], id: 'second', startTick: handoff, actionId: a2.id })
   return input
 }
 function at(ticks: number) {
@@ -18,15 +18,17 @@ function at(ticks: number) {
 
 describe('battle-clock cutoff', () => {
   test('rejects starts at and after the cutoff, allows a legal tail beyond it', () => {
-    for (const end of [4, 5]) {
+    for (const end of [4, 5, 6]) {
       expect(at(end).summary).toBeNull()
       expect(at(end).issue).toMatchObject({ step: 2, message: expect.stringMatching(/窗口/) })
     }
-    const { timeline, summary } = at(6)
+    // The updated display window still locks the Detective at tick 5.
+    expect(reviewRotation(sequence(5),config).issue).toMatchObject({step:2,message:expect.stringMatching(/动作尚未结束/)})
+    const { timeline, summary } = at(7)
     expect(summary?.steps).toBe(2)
-    expect(timeline.events[1].endTick).toBeGreaterThan(6)
-    expect(timeline.snapshots.at(-1)?.tick).toBe(6)
-    expect(timeline.totalTicks).toBe(6)
+    expect(timeline.events[1].endTick).toBeGreaterThan(7)
+    expect(timeline.snapshots.at(-1)?.tick).toBe(7)
+    expect(timeline.totalTicks).toBe(7)
   })
 
   test('counts hits one tick before and on the boundary, defers later hits, preserves original offsets', () => {

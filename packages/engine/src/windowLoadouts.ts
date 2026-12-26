@@ -3,7 +3,7 @@ import { optimizeTeamCatalysts } from './catalystOptimizer'
 import { getEquippedGear, resolveOwnedGear } from './gear'
 import { rankLoadoutForSlot, type CharacterLoadoutRankingResult } from './ranking'
 import { checkReviewTeam, reviewRotation, type ReviewInput } from './rotationReview'
-import { getRevelationResearchLevels, REVELATION_RESEARCH_MAP } from './revelationResearch'
+import { legalResearchTerms, getRevelationResearchLevels, REVELATION_RESEARCH_MAP } from './revelationResearch'
 import { getSkillLevelCap } from './talents'
 import { getMotiveRefinement, getMotiveRefinementCap } from './stats'
 import { describeWindow, type WindowSummary } from './windowMetrics'
@@ -113,6 +113,13 @@ export function gearIssue(q: WindowGearInput, c: GearChoice): string | undefined
       const set = getEquippedGear(b)
       const same = set.length > 0 && set.every(p => p.suitId === set[0].suitId)
       if ((same ? set[0].suitId : null) !== b.suitId || b.suitPieceCount !== (same ? set.length : 0)) return '行装件数与套装不匹配'
+    }
+    // Recorded legacy/manual builds remain replayable. Never manufacture a note on a
+    // different book or offer a new note outside its pool. Owned copies keep their own rolls.
+    if(scope!=='owned' && (before.revelationId!==b.revelationId || c.patch.revelationResearch&&
+      JSON.stringify(b.revelationResearch)!==JSON.stringify(before.revelationResearch))) {
+      const terms=legalResearchTerms(book?.enchantmentPools)
+      if(b.revelationResearch?.some(n=>n&&!terms.has(n.id)))return '所选附记不在此版本启示的可选池内'
     }
     if (scope === 'owned') return box ? inventoryIssue(team, box) : '缺少当前个人仓库'
     if (before.revelationId !== b.revelationId) {
@@ -302,7 +309,7 @@ export function evaluateGear(q: WindowGearInput, choice: GearChoice, steps = q.i
     const motiveBuffs = group.filter(b => motive && (b.sourceName === motive.name || b.id.startsWith(`motive_${motive.id}_`)))
     const rules = events.filter(ev => !ev.rule.startsWith('motive_special_'))
     const applications = events.length - rules.length
-    return { score: describeWindow(t, team[0].slot), steps,
+    return { score: { ...describeWindow(t, team[0].slot), dps:t.totalDamage / input.totalSeconds }, steps,
       triggers: tracked || rules.length ? rules.reduce((n, r) => n + r.count, 0) : undefined,
       applications: applications || undefined,
       uptime: motiveBuffs.length || tracked ? coverage(motiveBuffs, t.totalTicks) : undefined,
@@ -330,7 +337,7 @@ export function shortlistGear(q: WindowGearInput, pool: GearChoice[], requested:
   add(motives.find(c => MOTIVE_MAP.get(c.patch.motiveId ?? '')?.rarity === 4))
   add(motives.find(c => /队友|全队|队伍|其他角色/.test(c.description ?? '')))
   requested.forEach(id => add(pool.find(c => c.id === id)))
-  for (const [a, b] of [['motive', 'book'], ['book', 'note'], ['suit', 'motive'], ['mixed', 'motive']] as const) {
+  for (const [a, b] of [['motive', 'book'], ['book', 'note'], ['suit', 'motive'], ['mixed', 'motive'], ['mixed', 'book'], ['suit', 'book']] as const) {
     const first = perKind(a)[0], second = perKind(b)[0]
     if (first && second) add(gearPair(first, second))
   }

@@ -8,14 +8,15 @@ import { emptyChoice } from '../storage/rosterBoard'
 const selection = ref(emptyChoice())
 </script>
 <script setup lang="ts">
+import { decimal, signed } from '../storage/gearDisplay'
 import {installDesk,enter,presetRoute,loadError} from '../composables/teamDesk'
 import RankHome from './RankHome.vue'
 import { computed, defineAsyncComponent, onBeforeUnmount, shallowRef, watch } from 'vue'
 import { CHARACTER_MAP, ACTION_MAP, ENEMY_MAP, MOTIVE_MAP, computeTeamStats, createDefaultFormulaConfig } from '@sp-lab/engine'
 import { useLabStore } from '../composables/useLabStore'
-import { clearQuery, matchesPreset, matchesTeam, getCatalog, getPreset, slicePage, formName, historyPage, getOriginal,
+import { clearQuery, matchesPreset, matchesTeam, getCatalog, getPreset, slicePage, formName, historyPage, linkedHistory, getOriginal,
   type Preset, type Catalog, type HistoryItem, type Original, type PresetCheck } from '../storage/presetCatalog'
-import { decodeShareCode } from '../storage/shareCode'
+import { decodeShareCode, ShareReplayError, type Snapshot } from '../storage/shareCode'
 import { buildCompactRotationGroups, buildSquadCards } from './rotationPresentation'
 import TeamPicker from './TeamPicker.vue'
 import OriginalRecord from './OriginalRecord.vue'
@@ -28,15 +29,17 @@ const showRank=ref(tab.value==='配队排行榜')
 watch(tab,t=>{if(t==='配队排行榜')showRank.value=true})
 const catalog = shallowRef<Catalog>()
 const err = ref(''), msg = ref(''), busy = ref(''), code = ref('')
+const invalidShare=shallowRef<Snapshot>()
 const preview = shallowRef<Awaited<ReturnType<typeof decodeShareCode>>>()
 const selected = reactive<Record<string, string>>({})
 const detail = shallowRef<{ id: string; check: PresetCheck }>()
 const raw = shallowRef<{ id: string; record: Original }>()
 const past = shallowRef<HistoryItem[]>([])
 const archived = computed(() => tab.value === '历史对照')
-const groups = computed(() => catalog.value?.groups.filter(g => !archived.value || g.shard) ?? [])
+const linkedGroups=computed(()=>new Set(catalog.value?.entries.filter(e=>e.archive).map(e=>e.group)))
+const groups = computed(() => catalog.value?.groups.filter(g => !archived.value || g.shard || linkedGroups.value.has(g.id)) ?? [])
 const profile = computed(() => groups.value.find(g => g.id === q.group))
-const tabs = computed(() => ['配队排行榜','常用档','历史与研究', ...(catalog.value?.board ? ['全配队榜'] : []), '全部档案', '我的方案', ...(catalog.value?.groups.some(g => g.shard) ? ['历史对照'] : []),
+const tabs = computed(() => ['配队排行榜','常用档','历史与研究', ...(catalog.value?.board ? ['全配队榜'] : []), '全部档案', '我的方案', ...(catalog.value?.groups.some(g => g.shard)||linkedGroups.value.size ? ['历史对照'] : []),
   ...(catalog.value?.blocked?.length ? ['待迁移'] : []), ...(remote ? ['试点榜'] : [])])
 const entries = computed(() => catalog.value?.entries ?? [])
 const names = (id: string) => CHARACTER_MAP.get(id)?.name ?? id
@@ -112,7 +115,7 @@ window.addEventListener('sp-home',home)
 const uninstall=installDesk()
 onBeforeUnmount(()=>{uninstall();window.removeEventListener('sp-home',home)})
 watch([asc,source],()=>page.value=1)
-const historyRows = computed(() => slicePage(past.value.filter(r => matchesTeam(r,q) && applies(r.members.map(m=>m.id)) && r.id.includes(q.search.trim())),page.value))
+const historyRows = computed(() => slicePage(past.value.filter(r => matchesTeam(r,q) && applies(r.members.map(m=>m.id)) && [r.id,r.title||'',...r.members.map(m=>names(m.id))].join(' ').includes(q.search.trim())),page.value))
 const blockedRows = computed(() => slicePage((catalog.value?.blocked ?? []).filter(r => !q.group || r.group===q.group),page.value))
 const pager = computed(() => archived.value ? historyRows.value : tab.value === '待迁移' ? blockedRows.value : results.value)
 const presentation = computed(() => {
@@ -156,6 +159,11 @@ function fetchPast() {
   past.value = []
   const g = profile.value
   if (!archived.value || !g) { if (busy.value === '历史') cancel(); return }
+  if(!g.shard){
+    past.value=linkedHistory(entries.value,g.id)
+    if(busy.value==='历史')cancel()
+    return
+  }
   void request('历史', async signal => {
     const data = await historyPage(g,signal)
     if (!signal.aborted) past.value = data
@@ -191,6 +199,7 @@ async function start() {
     const data = await getCatalog(signal)
     if (signal.aborted) return
     catalog.value = data
+    if(archived.value&&!profile.value)q.group=groups.value[0]?.id??''
     const url = new URL(location.href)
     if(data.board && url.searchParams.has('board')){go('全配队榜');url.searchParams.delete('board');return}
     const id = url.searchParams.get('preset')
@@ -205,10 +214,17 @@ async function start() {
   })
 }
 function readShare() {
-  preview.value = undefined
+  preview.value = invalidShare.value = undefined
+  const text=code.value.trim()
   void request('分享码',async signal => {
-    const item = await decodeShareCode(code.value.trim(),createDefaultFormulaConfig())
-    if (!signal.aborted) preview.value = item
+    try {
+      const item = await decodeShareCode(text,createDefaultFormulaConfig())
+      if (!signal.aborted&&code.value.trim()===text) preview.value = item
+    } catch(err) {
+      if(signal.aborted||text!==code.value.trim())return
+      if(err instanceof ShareReplayError)invalidShare.value=err.draft
+      throw err
+    }
   })
 }
 if(tab.value!=='配队排行榜')void start()
@@ -216,9 +232,13 @@ if(tab.value!=='配队排行榜')void start()
 
 <template>
   <RankHome v-if="showRank" v-show="tab==='配队排行榜'" @browse="browse"/>
-  <section v-if="tab!=='配队排行榜'" class="shelf"  aria-label="预设配队与轴">
+  <section v-if="tab!=='配队排行榜'" class="shelf" :class="{'division-open':tab==='全配队榜'}" aria-label="预设配队与轴">
     <div class="card controls">
-      <header><h2>预设配队与轴</h2><nav aria-label="目录分区">
+      <header><h2>预设配队与轴</h2>
+        <select v-if="tab==='全配队榜'" class="division-tabs" aria-label="切换目录分区" :value="tab" @change="go(($event.target as HTMLSelectElement).value)">
+          <option v-for="t in tabs" :key="t" :value="t">{{ t }}</option>
+        </select>
+        <nav aria-label="目录分区">
         <button v-for="t in tabs" :key="t" :aria-pressed="t===tab" @click="go(t)">{{ t }}</button>
       </nav></header>
       <template v-if="catalog && tab!=='我的方案' && tab!=='试点榜' && tab!=='全配队榜'">
@@ -227,8 +247,8 @@ if(tab.value!=='配队排行榜')void start()
           <button v-if="entries.some(p=>p.edition)" @click="go('全部档案');q.search='系列转制'">启示转制</button>
         </div>
         <div class="line">
-          <select v-model="asc" aria-label="团队排序"><option :value="false">团队 DPS ↓</option><option :value="true">团队 DPS ↑</option></select>
-          <select v-model="source" aria-label="版本限制"><option value="">全部版本</option><option value="base">仅原装</option><option value="cap">动机 ≤4★ R1</option></select>
+          <select v-if="!archived" v-model="asc" aria-label="团队排序"><option :value="false">团队 DPS ↓</option><option :value="true">团队 DPS ↑</option></select>
+          <select v-if="!archived" v-model="source" aria-label="版本限制"><option value="">全部版本</option><option value="base">仅原装</option><option value="cap">动机 ≤4★ R1</option></select>
           <select aria-label="档案"  :value="q.group" @change="go(tab==='常用档'?'全部档案':tab,($event.target as HTMLSelectElement).value)">
             <option v-if="!archived" value="">{{ tab==='常用档'?'全部常用档':'全部档案' }}</option>
             <optgroup v-for="s in distinct(groups.map(g=>g.section))" :key="s" :label="s">
@@ -239,7 +259,7 @@ if(tab.value!=='配队排行榜')void start()
             <select v-if="!archived" v-model="q.form" aria-label="轴类型"><option value="">全部手法</option><option v-for="(v,k) in {regular:formName.regular,advanced:formName.advanced,easy:formName.easy}" :key="k" :value="k">{{ v }}</option></select>
             <select v-if="!archived" v-model="q.seconds" aria-label="时长"><option value="">全部时长</option><option v-for="n in distinct(entries.map(p=>p.row.seconds)).sort((a,b)=>a-b)" :key="n" :value="String(n)">{{ n }} 秒</option></select>
             <select v-if="!archived" v-model="q.opening" aria-label="开局"><option value="">全部开局</option><option value="100">满能</option><option value="0">零能</option></select>
-            <input v-model="q.search" type="search" aria-label="搜索" :placeholder="archived?'记录 ID':'角色、名称、预设 ID'" />
+            <input v-model="q.search" type="search" aria-label="搜索" :placeholder="archived?'角色、名称、原档 ID':'角色、名称、预设 ID'" />
           </template>
           <button class="btn btn-sm" @click="go(archived||tab==='待迁移'?tab:'全部档案')">清除条件</button>
         </div>
@@ -267,16 +287,17 @@ if(tab.value!=='配队排行榜')void start()
     <Pilot v-else-if="remote && tab==='试点榜'" />
     <template v-else-if="tab==='我的方案'">
       <div class="card line">
-        <input v-model="code" placeholder="粘贴 SP1 分享码" @input="preview=undefined" />
+        <input v-model="code" placeholder="粘贴 SP1 分享码" @input="preview=invalidShare=undefined" />
         <button class="btn" @click="readShare">预览分享码</button>
+        <button v-if="invalidShare" @click="store.importPlazaRotation(invalidShare)">打开待修复草稿</button>
         <template v-if="preview">
-          <b>{{ preview.title }} · {{ preview.steps.length }} 步 · {{ preview.dps }} DPS</b>
+          <b>{{ preview.title }} · {{ preview.steps.length }} 步 · {{ (preview.totalDamage/preview.totalSeconds).toFixed(2) }} DPS</b>
           <button class="btn" @click="store.importPlazaRotation(preview)">在排轴中打开</button>
         </template>
       </div>
       <p v-if="!store.savedPlans.value.length">当前浏览器尚无本机方案。可从常用档保存副本。</p>
       <article v-for="plan in store.savedPlans.value" :key="plan.id" class="card line">
-        <strong>{{ plan.title }}</strong>{{ plan.steps.length }} 步 · {{ plan.dps }} DPS
+        <strong>{{ plan.title }}</strong>{{ plan.steps.length }} 步 · {{ plan.rotationSettings?.battleWindowTicks ? decimal(plan.totalDamage*10/plan.rotationSettings.battleWindowTicks) : '存档 '+plan.dps }} DPS
         <button class="btn" @click="store.loadSavedPlan(plan)">打开副本</button>
         <button class="btn btn-sm" @click="store.loadSavedPlan(plan,'build')">编辑配装</button>
         <button v-if="entries.some(p=>p.id===plan.preset?.id)" class="btn btn-sm" @click="go('全部档案');q.search=plan.preset!.id">查看原预设</button>
@@ -296,12 +317,13 @@ if(tab.value!=='配队排行榜')void start()
         <button v-if="catalog.blocked?.some(r=>r.group===q.group)" class="btn" @click="go('待迁移',q.group)">查看待迁移原因</button>
       </p>
       <template v-if="archived">
-        <p>仅供历史对照 · 原始分数不参与当前计分。点击记录读取原装备与毫秒轴。</p>
+        <p>原始分数不参与当前计分。<template v-if="!profile?.shard">成员和筛选条件取自对应的 V6 转制队伍。</template>点击查看原装备与毫秒轴。</p>
         <article v-for="r in historyRows.rows" :key="r.id" class="card">
           <div class="line"><b v-for="(m,i) in r.members" :key="i">{{ i===r.driver?'主控 ':'' }}{{ names(m.id) }} P{{ m.potential }} R{{ m.refinement }}</b>
-            <span>{{ r.steps.join(' / ') }} 步 · 旧版 {{ r.dps.join(' / ') }} DPS</span>
-            <button class="btn btn-sm" @click="original(r.id,r.raw,q.group)">查看原档</button>
-            <button v-if="variants.has(q.group+'/'+r.id)" class="btn" @click="go('全部档案',q.group); q.search=r.id">查看转制</button>
+            <span v-if="r.originalFile">{{r.title}}</span>
+            <span v-else>{{ r.steps.join(' / ') }} 步 · 旧版 {{ r.dps.join(' / ') }} DPS</span>
+            <button class="btn btn-sm" @click="original(r.id,r.raw,r.originalFile?undefined:q.group)">查看原档</button>
+            <button v-if="r.linked||variants.has(q.group+'/'+r.id)" class="btn" @click="go('全部档案',q.group); q.search=r.id">查看转制</button>
           </div>
           <OriginalRecord v-if="raw?.id===r.id" :record="raw.record"/>
         </article>
@@ -316,7 +338,7 @@ if(tab.value!=='配队排行榜')void start()
       </template>
       <template v-else>
         <article v-for="(p,pi) in results.rows" :key="p.id" tabindex="0" @keydown.enter.self="openDesk(p)" @click="!($event.target as Element).closest('button,a,select,summary,details,.detail,.person')&&openDesk(p)"  class="card squad" :data-preset="p.id">
-          <header><h3>#{{(results.current-1)*10+pi+1}} · {{p.title}} · {{version(p)}} · 实际{{model(p)==='advanced'?'进阶':model(p)==='easy'?'简化':'常规'}}</h3><strong class="score">{{ p.row.dps.toLocaleString() }} <small>DPS</small></strong></header>
+          <header><h3>#{{(results.current-1)*10+pi+1}} · {{p.title}} · {{version(p)}} · 实际{{model(p)==='advanced'?'进阶':model(p)==='easy'?'简化':'常规'}}</h3><strong class="score">{{ decimal(p.row.damage/p.row.seconds) }} <small>DPS</small></strong></header>
           <div class="members">
             <div v-for="(m,i) in p.row.members" :key="i" class="person" tabindex="0" role="button" @click="openDesk(p,i)" @keydown.enter.stop="openDesk(p,i)" :class="{driver:i===p.row.driver}">
               <img :src="CHARACTER_MAP.get(m.id)?.avatarUrl" alt=""/>
@@ -325,7 +347,7 @@ if(tab.value!=='配队排行榜')void start()
           </div>
           <div class="modes">
             <button v-for="v in siblings.get(p.id)" :key="v.id" :aria-pressed="p.id===v.id" @click="openDesk(v)">
-              {{ version(v) }} · {{v.row.dps.toLocaleString()}} ({{v.row.dps-p.row.dps}})
+              {{ version(v) }} · {{decimal(v.row.damage/v.row.seconds)}} ({{signed(v.row.damage/v.row.seconds-p.row.damage/p.row.seconds)}})
             </button>
             <button v-if="p.archive" @click="original(p.id,p.archive)">V5 原装原轴</button>
           </div>
@@ -409,5 +431,19 @@ details .line {margin-top:8px}
   .modes {max-width:100%}
   .modes button {font-size:11px;padding:6px}
   .squad {gap:8px}
+}
+.shelf{font-size:1rem;line-height:1.55}
+.shelf :is(nav button,.btn,.modes button,.picks button,.line input,.line select){font-size:.9375rem;min-height:44px}
+.shelf small,.person,.person span{font-size:.875rem}
+.shelf .person img{width:42px;height:42px}
+.shelf .score{font-size:1.375rem;font-variant-numeric:tabular-nums}
+.shelf h3{font-size:1.05rem}
+@media(max-width:520px){.shelf nav button{font-size:.875rem;padding:4px 1px}.shelf nav{grid-template-columns:repeat(3,minmax(0,1fr))}.shelf .line select{max-width:100%}}
+.division-tabs{display:none}
+@media(max-width:760px){
+  .division-open .controls{padding:6px 10px}
+  .division-open .controls nav{display:none}
+  .division-open .controls h2{font-size:1rem;margin:0}
+  .division-open .division-tabs{display:block;color:inherit;background:var(--bg-subtle);border:0;border-radius:8px;min-height:44px;font:inherit;padding-inline:8px;max-width:100%}
 }
 </style>

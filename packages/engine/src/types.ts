@@ -339,6 +339,7 @@ export interface ActionDef {
   suppressRegenTrack?: WeaponResourceTrack
   chargeTicks?: number
   cinematicPauseSec?: number
+  /** Maximum number of ticks a teammate's ongoing action can advance during this pause. */
   timeStopMaskTicks?: number
   foregroundReleaseTicks?: number
   /** Confirmed initial switch lock for an ordinary action, in action ticks. */
@@ -376,6 +377,8 @@ export interface CatalystDef {
 }
 
 export interface EnemyDef {
+  /** Synchronized targets. HP, stun and resonance thresholds below are per enemy. */
+  targetCount?: 1 | 2
   id: string
   name: string
   category: string
@@ -510,6 +513,7 @@ export interface RotationStep {
 }
 
 export interface DamageBreakdown {
+  targetCount?: 2
   pipeline: DamagePipeline
   sourceStat: number
   defenseRatio: number
@@ -638,6 +642,8 @@ export interface TimelineResonanceHit {
 }
 
 export interface TimelineResonanceEvent {
+  targetCount?: 2
+  absorbedPoints?: number
   id: string
   stepId: string
   slot: number
@@ -676,6 +682,7 @@ export interface CursorHudState {
   activeSlot: number
   /** Earliest battle tick for another ordinary switch. */
   switchReadyTick?: number
+  morganeFlowerSlots?: number[]
   enemyStun: number
   enemyMaxStun: number
   enemyStunned: boolean
@@ -847,6 +854,8 @@ export interface StrategySimulationResult {
   stunCycleCompleted?: boolean
   rotationSettings?: RotationSettings
   searchLimitTicks?: number
+  /** A requested fixed battle window, independent of visual pauses. Not a limit on a variable cycle. */
+  fixedBattleTicks?: number
 }
 
 export interface OwnedCharacterItem {

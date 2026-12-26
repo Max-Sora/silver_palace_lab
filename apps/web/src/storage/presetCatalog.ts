@@ -53,6 +53,8 @@ export interface HistoryItem {
   dps: number[]
   raw: string
   linked?: string
+  title?: string
+  originalFile?: boolean
 }
 export type PresetCheck = Awaited<ReturnType<typeof verifyFile>>
 export const decoder = new TextDecoder()
@@ -161,6 +163,19 @@ export interface Original {
   actions?: [number, string, number][]
   paths?: [number, string, number][][]
   [field: string]: unknown
+}
+/** Legacy restores already carry a content-addressed original. Do not require
+ * an additional list file or publish a private, unreviewed source. These members
+ * describe the restored V6 reference. Show V5 scores only from its own payload. */
+export function linkedHistory(entries:Preset[],group:string){
+  const bySource=new Map<string,HistoryItem>()
+  for(const p of entries){
+    if(p.group!==group||!p.archive||!isHash(p.archive)||bySource.has(p.archive))continue
+    const {driver,members,opening,seconds}=p.row
+    bySource.set(p.archive,{id:p.ref,title:p.title,driver,members,opening,seconds,
+       originalFile:true,history:'已公开原档',steps:[],dps:[],raw:p.archive,linked:p.id})
+  }
+  return [...bySource.values()]
 }
 export async function historyPage(g: Profile, signal: AbortSignal) {
   if (!isHash(g.shard)) throw Error('没有对应历史分片')

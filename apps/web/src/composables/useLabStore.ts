@@ -29,6 +29,9 @@ import {
   replayRotation,
   rotationSettingsForObjective,
   summarizeRotation,
+  SWITCH_CHARACTER_ACTION_ID,
+  configForRotation,
+  simulateTimeline,
   mergeChargeSteps,
   toVisualRotationSteps,
   visualEndTickForBattleDuration,
@@ -692,6 +695,37 @@ export function useLabStore() {
     steps.value = nextSteps
   }
 
+  function manualSwitchWarning(slot: number, tick: number): string | undefined {
+    if (!Number.isSafeInteger(tick) || tick < 0) return '切人时点无效'
+    if (windowTicks.value && tick >= visualEndTickForBattleDuration(steps.value, formulaConfig.value, windowTicks.value, true)) {
+      return '切人时点超出战斗窗口'
+    }
+    if (!team.value[slot]?.characterId) return '该位置没有角色'
+    if (steps.value.some((step) => step.startTick === tick && step.slot !== slot)) {
+      return '该刻度已有其他角色的输入'
+    }
+    const marker: RotationStep = { id: 'manual_switch_preview', slot, actionId: SWITCH_CHARACTER_ACTION_ID,
+      startTick: tick, timeBasis: 'display' }
+    const before = steps.value.filter((step) => step.startTick < tick)
+    const sim = simulateTimeline(team.value, [...before, marker], enemy.value,
+      configForRotation(formulaConfig.value, rotationSettings.value))
+    return sim.events.at(-1)?.warnings[0]
+  }
+
+  function insertManualSwitch(slot: number, tick: number) {
+    if (manualSwitchWarning(slot, tick) || steps.value.some((step) =>
+      step.slot === slot && step.startTick === tick && step.actionId === SWITCH_CHARACTER_ACTION_ID)) return
+    pushUndo()
+    const marker: RotationStep = { id: `switch_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, slot, actionId: SWITCH_CHARACTER_ACTION_ID,
+      startTick: tick, timeBasis: 'display' }
+    const insertion = steps.value.findIndex((step) => step.startTick >= tick)
+    const next = [...steps.value]
+    next.splice(insertion < 0 ? next.length : insertion, 0, marker)
+    const aligned = alignCoaxialSwitches(next, formulaConfig.value, initialForegroundSlot.value)
+    applyEditedSteps(aligned.steps, aligned.delay)
+    cursorTick.value = tick
+  }
+
   function deleteSteps(stepIds: readonly string[]) {
     if (!stepIds.length) return
     const removed = new Set(stepIds)
@@ -786,7 +820,7 @@ export function useLabStore() {
     )
   }
 
-  function importPlazaRotation(item: PlazaRotationItem, goTo: NavPage = 'timeline') {
+  function importPlazaRotation(item: Pick<PlazaRotationItem, 'rotationSettings'|'team'|'enemyId'|'steps'|'title'|'description'|'presetDriver'|'totalSeconds'>, goTo: NavPage = 'timeline') {
     if (publicTeamsEnabled && item.rotationSettings && (item.rotationSettings.battleWindowTicks ||
       item.presetDriver && item.rotationSettings.mode === 'repeatable') && (goTo === 'build' || goTo === 'timeline')) {
       const { team, steps, enemyId, rotationSettings, totalSeconds } = item
@@ -1200,6 +1234,8 @@ export function useLabStore() {
     insertActionAtCursor,
     insertComboAtCursor,
     deleteSteps,
+    manualSwitchWarning,
+    insertManualSwitch,
     updateStep,
     moveSelectedSteps,
     previewStepMove,

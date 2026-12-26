@@ -531,8 +531,7 @@ function replayWithLoadout(
   rejectOpeningWarning = false,
 ): StrategySimulationResult {
   if (rotation.rotationSettings && (rotation.rotationSettings.mode !== 'single' || rotation.rotationSettings.stopAtKill)) {
-    const end = visualEndTickForBattleDuration(rotation.steps, config, rotation.timeline.totalTicks)
-    const timeline = replayRotation(team, rotation.steps, enemy, config, end, rotation.rotationSettings, undefined,
+    const timeline = replayRotation(team, rotation.steps, enemy, config, 0, rotation.rotationSettings, undefined,
       rejectOpeningWarning ? { stopOnOpeningWarning: () => true } : undefined)
     const included = new Set(timeline.events.map(({ stepId }) => stepId))
     const recovery = rotation.stunCycleCompleted === undefined ? 0 : getFirstStunEndTick(timeline.snapshots)
@@ -542,7 +541,7 @@ function replayWithLoadout(
       stunCycleCompleted: rotation.stunCycleCompleted === undefined ? undefined : recovery > 0 && recovery <= timeline.totalTicks }
   }
   const useStunCycle = rotation.stunCycleCompleted !== undefined
-  const end = useStunCycle ? 0 : visualEndTickForBattleDuration(rotation.steps, config, rotation.timeline.totalTicks)
+  const end = useStunCycle ? 0 : visualEndTickForBattleDuration(rotation.steps, config, rotation.fixedBattleTicks ?? rotation.timeline.totalTicks)
   const timeline = simulateTimeline(team, rotation.steps, enemy, config, end)
   const replay = { ...rotation, timeline }
   return useStunCycle ? clipToStunCycle(team, replay, enemy, config) : replay
@@ -812,7 +811,7 @@ function replayCatalystLoadout(
     skillType === 'ChainSkill' && !warnings.length && (requiredUserSlot === undefined || requiredUserSlot === slot))) return draft
   const { idsByMember } = optimizeTeamCatalysts({
     team, steps: sim.steps, enemy, formulaConfig: config, availableCatalystIds, rotationSettings: sim.rotationSettings,
-    endTick: visualEndTickForBattleDuration(sim.steps, config, sim.timeline.totalTicks), requiredUserSlot,
+    endTick: sim.fixedBattleTicks === undefined ? 0 : visualEndTickForBattleDuration(sim.steps, config, sim.fixedBattleTicks), requiredUserSlot,
   })
   const tuned = team.map((member, index) => {
     const previous = member.catalystIds ?? []

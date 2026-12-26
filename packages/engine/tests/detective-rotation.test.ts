@@ -159,14 +159,33 @@ it('compares a funded catalog sequence against the repeatable full-ultimate open
   const target = ENEMY_MAP.get('thought_exp_max')!
   const team = ['1001', '1505'].map((id, slot) => ({ ...createDefaultMemberBuild(slot, id), level: slot === 0 ? 60 : 50 }))
   const [result] = searchTeamRotations(team, target, config, 'repeatable', true, 'damage')
-  const names = result.timeline.events.filter(({ slot }) => slot === 0).map(({ shortName }) => shortName)
+  // The funded swap still has to prove the fast-shot path. The damage policy
+  // can now outperform it with a sustainable two-ultimate execution route.
+  const [funded] = searchTeamRotations(team, target, config, 'repeatable', true, 'swap')
+  const names = funded.timeline.events.filter(({ slot }) => slot === 0).map(({ shortName }) => shortName)
+  expect(funded.timeline.warnings).toEqual([])
+  expect(funded.timeline.rotationBalance?.sustainable).toBe(true)
+  // The 1841 performance floor was measured against the pre-8941688 Lv.75 target.
+  // Replay the same inputs on both defenses so this still guards the original floor.
+  const baseline = simulateTimeline(team, funded.steps, { ...target, level: 75, maxHp: 372402, def: 950 }, config)
+  const replay = simulateTimeline(team, funded.steps, target, config)
+  expect(target).toMatchObject({ level: 110, maxHp: 2929877, def: 1300 })
+  expect(baseline.warnings).toEqual([])
+  expect(baseline.dps).toBeGreaterThan(1841)
+  expect(replay.warnings).toEqual([])
+  expect(replay.totalTicks).toBe(baseline.totalTicks)
+  expect(replay.totalDamage).toBe(funded.timeline.totalDamage)
+  expect(replay.totalDamage).toBeGreaterThanOrEqual(66623)
+  expect(replay.totalDamage).toBeLessThan(baseline.totalDamage)
   expect(result.timeline.warnings).toEqual([])
   expect(result.timeline.rotationBalance?.sustainable).toBe(true)
+  expect(result.timeline.dps).toBeGreaterThanOrEqual(funded.timeline.dps)
+  expect(result.timeline.events.filter(e=>e.skillType==='Ultimate')).toHaveLength(2)
   expect(names.join('|')).toContain('射击1|射击2|A5|射击3|蓄力2级·快')
   expect(names.filter((name) => name === '蓄力2级·快').length).toBeGreaterThanOrEqual(2)
   expect(names).toContain('蓄力强化 E')
   expect(result.timeline.dps).toBeGreaterThan(1841)
-}, 60_000)
+}, 120_000)
 
 it('can recover an empty magazine before scheduling a catalog chain in warehouse screening', () => {
   const target = ENEMY_MAP.get('thought_exp_max')!

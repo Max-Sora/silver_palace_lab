@@ -45,6 +45,6 @@ const stats=computed(()=>{
  · 中位 {{stats.median.toFixed(2)}}%（{{stats.rows[0].d.toFixed(2)}} ～ {{stats.rows[stats.n-1].d.toFixed(2)}}%）</p>
 <small>原装重排后逐队固定轴单换，比较同一队的团队秒伤。混搭是各样本的候选。样本少或差距不足 1% 时仅作参考。</small>
 <div class="scroll"><table><thead><tr><th>样本</th><th>A</th><th>B</th><th>差距</th><th>复查</th></tr></thead>
-<tbody><tr v-for="r in stats.rows" :key="r.s.id"><td>{{r.s.title}} · {{r.s.start}}%</td><td>{{r.x}}</td><td>{{r.y}}</td><td>{{r.d.toFixed(2)}}%</td><td><button @click="emit('open',r.s.id)">试用原队</button></td></tr></tbody></table></div>
+<tbody><tr v-for="r in stats.rows" :key="r.s.id"><td>{{r.s.title}} · {{r.s.start}}%</td><td>{{r.x.toFixed(2)}}</td><td>{{r.y.toFixed(2)}}</td><td>{{r.d.toFixed(2)}}%</td><td><button @click="emit('open',r.s.id)">试用原队</button></td></tr></tbody></table></div>
 </template></details>
 </template>

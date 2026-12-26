@@ -194,7 +194,9 @@ export function rankLoadoutForSlot(params: {
   const requireKill = rotationSettings?.stopAtKill && getFiniteEnemyHp(enemy) !== undefined
   const score = (builds: TeamMemberBuild[]) => {
     const result = replayRotation(builds, steps, enemy, formulaConfig, endTick, rotationSettings)
-    const { dps, warnings, enemyKill, rotationBalance } = result
+    const { warnings, enemyKill, rotationBalance } = result
+    const dps = params.preserveInvestment && rotationSettings?.battleWindowTicks
+      ? result.totalDamage / (rotationSettings.battleWindowTicks / 10) : result.dps
     const recovery = requireRecovery ? getFirstStunEndTick(result.snapshots) : 0
     return {
       timeline: { dps, warnings, enemyKill, rotationBalance },
@@ -216,11 +218,11 @@ export function rankLoadoutForSlot(params: {
     if (requireKill && timeline.enemyKill?.tick == null) return { label: '未击杀' }
   }
   const baseline = score(team)
-  const baselineDps = Math.max(1, baseline.timeline.dps)
+  const baselineDps = baseline.timeline.dps
   const dpsComparison = ({ timeline: { dps }, personalDps }: ReturnType<typeof score>) => ({
     dps,
     deltaDps: dps - baselineDps,
-    pctOfBaseline: Number(((dps / baselineDps) * 100).toFixed(1)),
+    pctOfBaseline: Number(((dps / Math.max(1,baselineDps)) * 100).toFixed(1)),
     personalPctOfBaseline: baseline.personalDps > 0
       ? Number(((personalDps / baseline.personalDps) * 100).toFixed(1))
       : null,
@@ -490,7 +492,7 @@ export function rankLoadoutForSlot(params: {
   }
   const [best] = choices.sort(compare)
   const combinedDps = best.score.timeline.dps
-  const combinedDeltaPct = Number((((combinedDps - baseline.timeline.dps) / baselineDps) * 100).toFixed(1))
+  const combinedDeltaPct = Number((((combinedDps - baseline.timeline.dps) / Math.max(1,baselineDps)) * 100).toFixed(1))
 
   return {
     slot,

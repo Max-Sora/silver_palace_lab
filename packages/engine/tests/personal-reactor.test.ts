@@ -135,9 +135,9 @@ it('keeps Cordelia’s estimated charge hits after Firtho enters with a masked u
     step('ride', 0, '1011_10114001_cancel_SelfSkill', 0),
     step('deflect', 0, '1011_10114011_a3_BasicAttack', 15),
     step('fourth', 0, '1011_10111041_BasicAttack', 29),
-    step('charge', 0, '1011_10112011_ChargeAttack', 39),
+    step('charge', 0, '1011_10112011_ChargeAttack', 47),
   ]
-  const q = step('mask', 1, '1003_10033001_Ultimate', 43)
+  const q = step('mask', 1, '1003_10033001_Ultimate', 51)
   const choices = getAllowedForegroundActionsAtTick(members, prefix, enemy, opening, q.slot, q.startTick)
   expect(choices.find(({ action }) => action.id === q.actionId)?.allowed).toBe(true)
   expect(choices.find(({ action }) => action.id === '1003_10031101_ChainSkill')).toMatchObject({
@@ -147,18 +147,18 @@ it('keeps Cordelia’s estimated charge hits after Firtho enters with a masked u
   const soloCharge = simulateTimeline(members, prefix, enemy, opening)
   const masked = simulateTimeline(members, [...prefix, q], enemy, opening)
   expect(masked.warnings).toEqual([])
-  expect(masked.timeStopIntervals).toEqual([{ stepId: q.id, startTick: 43, endTick: 73 }])
-  expect(masked.events.at(-1)).toMatchObject({ startTick: 43, endTick: 43, visualEndTick: 73 })
+  expect(masked.timeStopIntervals).toEqual([{ stepId: q.id, startTick: 51, endTick: 54 }])
+  expect(masked.events.at(-1)).toMatchObject({ startTick: 51, endTick: 51, visualEndTick: 54 })
   expect(summarizeRotation(members, masked).members[1].actions[0]).toMatchObject({ fieldSeconds: 0 })
   const hits = masked.events[3].directHits!
   expect(hits).toHaveLength(46)
   expect(hits.map(({ visualTick }) => visualTick)).toEqual(soloCharge.events[3].directHits!.map(({ visualTick }) => visualTick))
-  const entry = getHudStateAtTick(masked, 43, 43)!
+  const entry = getHudStateAtTick(masked, 51, 51)!
   expect(entry.activeSlot).toBe(1)
   expect(entry.slotReactor[0]).toBeCloseTo(88.1, 1)
-  expect(getHudStateAtTick(masked, 43, 72)?.slotReactor[0]).toBe(100)
+  expect(getHudStateAtTick(masked, 78, 81)?.slotReactor[0]).toBe(100)
 
-  const afterFilling = simulateTimeline(members, [...prefix, { ...q, startTick: 73 }], enemy, opening)
+  const afterFilling = simulateTimeline(members, [...prefix, { ...q, startTick: 81 }], enemy, opening)
   expect(afterFilling.warnings[0]?.message).toContain('切人时须先发动奇袭技')
 })
 
@@ -213,18 +213,27 @@ it('adds Alf’s absolute refund to the existing skill recovery and caps the poo
   expect(getHudStateAtTick(capped, 0)?.slotReactor[0]).toBe(100)
 })
 
-it('adds Firtho’s skill hit affix only when the skill lands', () => {
+it('credits Firtho’s Second Heart at cast and adds its liquid on hit', () => {
   const members = [createDefaultMemberBuild(0, '1003')]
   const e = step('e', 0, '1003_10032011_SelfSkill', 0)
   const result = simulateTimeline(members, [e], enemy, config)
   expect(result.warnings).toEqual([])
   const hit = result.events[0].directHits![0]
-  expect(getHudStateAtTick(result, hit.tick - 1)?.slotReactor[0]).toBe(0)
+  expect(getHudStateAtTick(result, 0)?.slotReactor[0]).toBeCloseTo(20.05, 4)
+  expect(getHudStateAtTick(result, hit.tick - 1)?.slotReactor[0]).toBeCloseTo(20.05, 4)
   expect(getHudStateAtTick(result, hit.tick)?.slotReactor[0]).toBeCloseTo(40.1, 4)
   const blocked = simulateTimeline(members, [e], enemy,
     { ...config, initialRotationResources: { '1003': { primary: 0 } } })
   expect(blocked.warnings).toHaveLength(1)
   expect(blocked.snapshots.at(-1)?.slotReactor[0]).toBe(0)
+})
+
+it('keeps Firtho’s tap skill reactor gain on hit without the Second Heart cast affix', () => {
+  const members = [createDefaultMemberBuild(0, '1003')]
+  const result = simulateTimeline(members, [step('tap-e', 0, '1003_10032010_SelfSkill', 0)], enemy, config)
+  expect(result.warnings).toEqual([])
+  expect(getHudStateAtTick(result, 0)?.slotReactor[0]).toBe(0)
+  expect(result.events[0].reactorAfter).toBeCloseTo(13.5)
 })
 
 it('credits Faessy when her pressure depot reaches full, once per fill', () => {

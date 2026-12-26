@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { ACTION_MAP, alignCoaxialSwitches, buildTimelineCardLayout, createDefaultFormulaConfig, createDefaultMemberBuild, ENEMY_MAP, getAllowedForegroundActionsAtTick, getAllowedForegroundActionsFromTimeline, getEffectiveDurationTicks, getForegroundReleaseMarkTicks, getForegroundReleaseTicks, getHudStateAtTick, prepareInsertionTick, simulateTimeline } from '../src/index'
+import { ACTION_MAP, alignCoaxialSwitches, buildTimelineCardLayout, createDefaultFormulaConfig, createDefaultMemberBuild, ENEMY_MAP, getAllowedForegroundActionsAtTick, getAllowedForegroundActionsFromTimeline, getEffectiveDurationTicks, getForegroundReleaseMarkTicks, getForegroundReleaseTicks, getHudStateAtTick, getRotationInsertableActions, MORGANE_RETURN, prepareInsertionTick, simulateTimeline, SWITCH_CHARACTER_ACTION_ID } from '../src/index'
 
 const enemy = { ...ENEMY_MAP.get('dummy_zero_def')!, initialFullUlt: true, maxStun: 100_000 }
 const config = createDefaultFormulaConfig()
@@ -57,11 +57,11 @@ it('uses the resource available for Faessy’s shot count and credits each pair 
 it('allows Susan’s delivery from A4 without spending the ordinary delivery resource', () => {
   const party = [createDefaultMemberBuild(0, '1013')]
   const opening = { ...config, initialRotationResources: { '1013': { primary: 0 } } }
-  const combo = [action('1013_10131011_BasicAttack', 0), action('1013_10131021_BasicAttack', 12),
-    action('1013_10131031_BasicAttack', 24), action('1013_10131041_BasicAttack', 36)]
-  const result = simulateTimeline(party, [...combo, action('1013_10133003_SelfSkill', 48)], enemy, opening, 60)
+  const combo = [action('1013_10131011_BasicAttack', 0), action('1013_10131021_BasicAttack', 5),
+    action('1013_10131031_BasicAttack', 12), action('1013_10131041_BasicAttack', 24)]
+  const result = simulateTimeline(party, [...combo, action('1013_10133003_SelfSkill', 34)], enemy, opening, 60)
   expect(result.warnings).toEqual([])
-  expect(getHudStateAtTick(result, 48)?.slotResource[0]).toBeCloseTo(4.8, 4)
+  expect(getHudStateAtTick(result, 34)?.slotResource[0]).toBeCloseTo(3.4, 4)
   expect(getHudStateAtTick(result, 60)?.slotSecondaryResource[0]).toBe(1)
   const withoutA4 = simulateTimeline(party, [action('1013_10133003_SelfSkill', 0)], enemy, opening)
   expect(withoutA4.events[0].weaponResourceBlocked).toBe(true)
@@ -70,29 +70,29 @@ it('allows Susan’s delivery from A4 without spending the ordinary delivery res
 it('stops Cynthia’s rolling damage and sugar when A5 follows an early release', () => {
   const party = [createDefaultMemberBuild(0, '1505')]
   const opening = { ...config, initialRotationResources: { '1505': { primary: 0 } } }
-  const result = simulateTimeline(party, [action('1505_15051031_BasicAttack', 0),
-    action('1505_15051041_BasicAttack', 6, 0, 8), action('1505_15051051_BasicAttack', 14)], enemy, opening, 25)
+  const a3 = action('1505_15051031_BasicAttack', 0)
+  const rollStart = 7
+  const roll = action('1505_15051041_BasicAttack', rollStart)
+  const result = simulateTimeline(party, [a3, { ...roll, durationTicksOverride: 8 },
+    action('1505_15051051_BasicAttack', rollStart + 8)], enemy, opening, 25)
   expect(result.warnings).toEqual([])
-  expect(result.events[1].directHits?.map(({ tick }) => tick)).toEqual([12, 13, 14])
-  const full = simulateTimeline(party, [action('1505_15051031_BasicAttack', 0),
-    action('1505_15051041_BasicAttack', 6), action('1505_15051051_BasicAttack', 31)], enemy, opening, 45)
+  expect(result.events[1].directHits?.map(({ tick }) => tick - rollStart)).toEqual([6, 7, 8])
+  const full = simulateTimeline(party, [a3, roll, action('1505_15051051_BasicAttack', rollStart + 25)], enemy, opening, 45)
   expect(full.warnings).toEqual([])
-  expect(full.events[1].directHits?.map(({ tick }) => tick)).toEqual(Array.from({ length: 18 }, (_, i) => i + 12))
+  expect(full.events[1].directHits?.map(({ tick }) => tick - rollStart)).toEqual(Array.from({ length: 18 }, (_, i) => i + 6))
   // The first 37 frames are startup. Rolling adds 22.5 sugar per second to the passive 2.5.
-  expect(getHudStateAtTick(result, 12)?.slotResource[0]).toBeCloseTo(3, 8)
-  expect(getHudStateAtTick(result, 13)?.slotResource[0]).toBeCloseTo(5.125, 8)
-  expect(getHudStateAtTick(result, 14)?.slotResource[0]).toBeCloseTo(7.625, 8)
-  expect(getHudStateAtTick(result, 15)?.slotResource[0]).toBeCloseTo(7.875, 8)
-  expect(getHudStateAtTick(full, 31)?.slotResource[0]).toBeCloseTo(50.125, 8)
+  expect(getHudStateAtTick(result, rollStart + 6)?.slotResource[0]).toBeCloseTo(3.25, 8)
+  expect(getHudStateAtTick(result, rollStart + 7)?.slotResource[0]).toBeCloseTo(5.375, 8)
+  expect(getHudStateAtTick(result, rollStart + 8)?.slotResource[0]).toBeCloseTo(7.875, 8)
+  expect(getHudStateAtTick(result, rollStart + 9)?.slotResource[0]).toBeCloseTo(8.125, 8)
+  expect(getHudStateAtTick(full, rollStart + 25)?.slotResource[0]).toBeCloseTo(50.375, 8)
 
   const team = [...party, createDefaultMemberBuild(1, '1001')]
-  const switched = simulateTimeline(team, [action('1505_15051031_BasicAttack', 0),
-    action('1505_15051041_BasicAttack', 6), action('1001_10011011_BasicAttack', 8, 1)], enemy, opening, 31)
+  const switched = simulateTimeline(team, [a3, roll, action('1001_10011011_BasicAttack', rollStart + 2, 1)], enemy, opening, rollStart + 25)
   expect(switched.warnings).toEqual([])
-  expect(getHudStateAtTick(switched, 31)?.slotResource[0]).toBeCloseTo(50.125, 8)
+  expect(getHudStateAtTick(switched, rollStart + 25)?.slotResource[0]).toBeCloseTo(50.375, 8)
 
-  const masked = simulateTimeline(team, [action('1505_15051031_BasicAttack', 0),
-    action('1505_15051041_BasicAttack', 6), action('1001_10013001_Ultimate', 8, 1)]
+  const masked = simulateTimeline(team, [a3, roll, action('1001_10013001_Ultimate', rollStart + 2, 1)]
     .map((step) => ({ ...step, timeBasis: 'display' })), enemy, opening)
   expect(masked.warnings).toEqual([])
   expect(masked.events[1].durationTicks).toBeLessThan(25)
@@ -101,8 +101,8 @@ it('stops Cynthia’s rolling damage and sugar when A5 follows an early release'
 
 it('routes Lorin’s ordinary sway to each corresponding attack and applies the third constellation', () => {
   const party = [{ ...createDefaultMemberBuild(0, '1006'), constellation: 3 }]
-  const result = simulateTimeline(party, [action('1006_10061011_BasicAttack', 0), action('1006_10066003_BasicAttack', 10),
-    action('1006_10061031_BasicAttack', 13), action('1006_10066004_BasicAttack', 24), action('1006_10061051_BasicAttack', 27)],
+  const result = simulateTimeline(party, [action('1006_10061011_BasicAttack', 0), action('1006_10066003_BasicAttack', 6),
+    action('1006_10061031_BasicAttack', 10), action('1006_10066004_BasicAttack', 21), action('1006_10061051_BasicAttack', 25)],
   enemy, config)
   expect(result.warnings).toEqual([])
   expect(result.events[2].activeBuffs?.some(({ id }) => id === 'constellation_1006_3_100607_0')).toBe(true)
@@ -123,6 +123,30 @@ it('hands off Morgane’s thought channel and lets all hits finish off field', (
   expect(duplicate.warnings).toEqual([expect.objectContaining({ stepId: recast.id,
     message: expect.stringContaining('该动作仍在结算') })])
   expect(duplicate.events[1].damage).toBe(0)
+})
+
+it('keeps Morgane’s thought hits on the action clock through a teammate’s mask', () => {
+  const party = [createDefaultMemberBuild(0, '1507'), createDefaultMemberBuild(1, '1003')]
+  const opening = { ...config, initialRotationResources: { '1507': { primary: 150 } } }
+  const channel = { ...action('1507_15074001_SelfSkill', 0), timeBasis: 'display' } as const
+  const pause = { ...action('1003_10033001_Ultimate', 19, 1), timeBasis: 'display' } as const
+  const pain = '1507_15071071_pain_ChargeAttack'
+  const start = prepareInsertionTick([channel, pause], opening, 0, 28, pain, 0)
+  expect(start).toBe(33)
+
+  const burst = { ...action(pain, start), timeBasis: 'display' } as const
+  const result = simulateTimeline(party, [channel, pause, burst], enemy, opening)
+  expect(result.warnings).toEqual([])
+  expect(result.timeStopIntervals).toEqual([{ stepId: pause.id, startTick: 19, endTick: 22 }])
+  const layout = buildTimelineCardLayout(result.events, opening, result.timeStopIntervals)
+  expect(layout.cards.get(pause.id)).toEqual({ start: 19, width: 5 })
+  expect(layout.cards.get(channel.id)).toEqual({ start: 0, width: 35 })
+  expect(layout.cards.get(burst.id)?.start).toBe(35)
+  expect(layout.fromCanvas(35)).toBe(start)
+  expect(result.events[2].startTick).toBe(30)
+  const hits = result.events[0].directHits!
+  expect(hits.map(({ visualTick }) => visualTick)).toEqual(Array.from({ length: 16 }, (_, index) => 3 + 2 * index))
+  expect(hits.slice(8, 11).map(({ tick }) => tick)).toEqual([19, 19, 20])
 })
 
 it.each([
@@ -186,8 +210,16 @@ it('keeps Cynthia in the leap branch after handing off to a teammate', () => {
 it('switches away after Morgane’s ultimate and detonates on the first return', () => {
   const party = [createDefaultMemberBuild(0, '1507'), createDefaultMemberBuild(1, '1001')]
   const q = action('1507_15073001_Ultimate', 0)
-  const result = simulateTimeline(party, [q, action('1507_15071011_BasicAttack', 60)], enemy,
-    { ...config, captureActionDetails: true }, 180)
+  const basic = action('1507_15071011_BasicAttack', 60)
+  const opening = { ...config, captureActionDetails: true }
+  expect(getAllowedForegroundActionsAtTick(party, [q], enemy, opening, 0, 60)
+    .filter(({ allowed }) => allowed).map(({ action }) => action.id)).toEqual([MORGANE_RETURN])
+  for (const cast of [basic, action(SWITCH_CHARACTER_ACTION_ID, 60)]) {
+    expect(simulateTimeline(party, [q, cast], enemy, opening).events.at(-1)?.warnings[0]).toContain('须先发动「切回引爆」')
+  }
+  expect(getAllowedForegroundActionsAtTick(party, [q], enemy, opening, 0, 250)
+    .find(({ action }) => action.id === basic.actionId)?.allowed).toBe(true)
+  const result = simulateTimeline(party, [q, action(MORGANE_RETURN, 60)], enemy, opening, 180)
   expect(result.warnings).toEqual([])
   expect(getHudStateAtTick(result, result.events[0].endTick)?.activeSlot).toBe(1)
   expect(result.events[0].directHits?.[0].backgroundEffect).toBeUndefined()
@@ -195,6 +227,33 @@ it('switches away after Morgane’s ultimate and detonates on the first return',
   expect(result.events[0].directHits?.at(-1)).toMatchObject({ tick: 60, backgroundEffect: '巨花引爆' })
   expect(result.events[0].directHits).toHaveLength(13)
   expect(result.buffSpans.find(({ name }) => name === '直面真实')).toMatchObject({ startTick: 60, endTick: 560 })
+})
+
+it('replays Alf’s automatic entry and Morgane’s return without extra casts or switch cooldown', () => {
+  const party = ['1507', '1004', '1011'].map((id, slot) => createDefaultMemberBuild(slot, id))
+  const opening = { ...config, captureActionDetails: true, initialRotationResources: {
+    '1507': { reactor: 100 }, '1004': { primary: 0 },
+  } }
+  const q = { ...action('1507_15073001_Ultimate', 0), timeBasis: 'display' as const }
+  const entry = { ...q, id: 'automatic-entry', slot: 1, actionId: '1004_10042011_morgane_ChainSkill' }
+  const cordelia = { ...q, id: 'cordelia-e', startTick: 2, slot: 2, actionId: '1011_10114001_SelfSkill' }
+  const returnAction = { ...q, id: 'return', actionId: '1507_15073001_return_AssistantAttack', startTick: 7 }
+  expect(getAllowedForegroundActionsAtTick(party, [q], enemy, opening, 1, 0)
+    .find(({ action }) => action.id === entry.actionId)?.allowed).toBe(true)
+  expect(getAllowedForegroundActionsAtTick(party, [q, entry, cordelia], enemy, opening, 0, 7)
+    .find(({ action }) => action.id === returnAction.actionId)?.allowed).toBe(true)
+  expect(alignCoaxialSwitches([q, entry, cordelia, returnAction], opening, 0).delay).toBe(0)
+  const result = simulateTimeline(party, [q, entry, cordelia, returnAction], enemy, opening)
+  expect(result.warnings).toEqual([])
+  expect(result.events[1]).toMatchObject({ startTick: 0, reactorPayment: { slot: 0, before: 100, after: 0 } })
+  expect(getHudStateAtTick(result, 0, 0)?.switchReadyTick).toBe(0)
+  expect(result.events[2].startTick).toBe(2)
+  expect(getHudStateAtTick(result, 8)?.slotResource[1]).toBe(6)
+  expect(result.events[3]).toMatchObject({ durationTicks: 21, damage: 0 })
+  expect(result.events[0].directHits?.filter(({ backgroundEffect }) => backgroundEffect === '巨花引爆'))
+    .toEqual([expect.objectContaining({ tick: 7 })])
+  expect(simulateTimeline(party, [entry], enemy, opening).warnings[0]?.message).toContain('摩戈绝技结束')
+  expect(simulateTimeline(party, [returnAction], enemy, opening).warnings[0]?.message).toContain('巨花存在')
 })
 
 it('grants Morgane’s talent and first-constellation stats after a successful Pain detonation', () => {
@@ -294,6 +353,47 @@ it('replays Cordelia’s fast ride finish, A3 deflect, and A4 with the recorded 
   expect(result.events[2].damage).toBeGreaterThan(0)
 })
 
+it('offers Rex’s double-baton follow-ups and settles their hits and rage', () => {
+  const team = [createDefaultMemberBuild(0, '1503')]
+  const twin = '1503_15034011_SelfSkill'
+  const firstSpin = '1503_15034012_BasicAttack'
+  const secondSpin = '1503_15034013_BasicAttack'
+  const heavy = '1503_15032002_ChargeAttack'
+  const staff = '1503_15034021_SelfSkill'
+  const a3 = '1503_15031031_BasicAttack'
+  const after = (steps: ReturnType<typeof action>[], tick: number) =>
+    getAllowedForegroundActionsAtTick(team, steps, enemy, config, 0, tick)
+      .filter(({ allowed, isComboFollowUp }) => allowed && isComboFollowUp)
+      .map(({ action }) => action.id)
+  const fromTwin = [action(twin, 0)]
+  const fromSpin1 = [...fromTwin, action(firstSpin, 12)]
+  const fromSpin2 = [...fromSpin1, action(secondSpin, 23)]
+  const fromHeavy = [...fromSpin2, action(heavy, 35)]
+
+  expect(after(fromTwin, 11)).not.toContain(firstSpin)
+  expect(after(fromTwin, 12)).toEqual(expect.arrayContaining([firstSpin, heavy, staff]))
+  expect(after(fromTwin, 12)).not.toContain(secondSpin)
+  expect(after(fromSpin1, 23)).toEqual(expect.arrayContaining([secondSpin, heavy, staff]))
+  expect(after(fromSpin2, 35)).toEqual(expect.arrayContaining([heavy, staff, a3]))
+  expect(after(fromHeavy, 57)).toContain(a3)
+
+  const result = simulateTimeline(team, fromHeavy, enemy, config)
+  expect(result.warnings).toEqual([])
+  expect(result.events.slice(1).map(({ directHits }) => directHits?.length)).toEqual([3, 1, 4])
+  expect(result.snapshots.at(-1)?.slotResource[0]).toBeCloseTo(100 + result.totalSeconds)
+  expect(result.snapshots.at(-1)?.slotSecondaryResource[0]).toBe(20)
+})
+
+it.each([[0, 1.6], [1, 120]])('credits Rex’s Chain to electric energy at constellation %i', (constellation, rage) => {
+  const team = [createDefaultMemberBuild(0, '1001'), { ...createDefaultMemberBuild(1, '1503'), constellation }]
+  const opening = { ...config, initialRotationResources: { '1001': { reactor: 100 }, '1503': { primary: 0, secondary: 0 } } }
+  const result = simulateTimeline(team, [action('1503_15032101_ChainSkill', 0, 1)], enemy, opening)
+  expect(result.warnings).toEqual([])
+  expect(getHudStateAtTick(result, 15)?.slotSecondaryResource[1]).toBe(0)
+  expect(getHudStateAtTick(result, 16)?.slotSecondaryResource[1]).toBe(20)
+  expect(getHudStateAtTick(result, 16)?.slotResource[1]).toBeCloseTo(rage)
+})
+
 it('credits Grimm’s automatic camera hit to him when another teammate enters with Chain', () => {
   const team = [createDefaultMemberBuild(0, '1001'), { ...createDefaultMemberBuild(1, '1005'), constellation: 2 },
     createDefaultMemberBuild(2, '1006')]
@@ -359,11 +459,68 @@ it.each([
     expect(switched.snapshots.at(-1)?.slotAuxiliaryResource[0]).toBe(0)
   })
 
+it.each([
+  ['1011_10111021_BasicAttack', 15, [3, 6, 7], [867, 869, 868]],
+  ['1014_1014101104_BasicAttack', 24, [4, 5, 6, 12, 16], [1056, 1056, 1056, 1058, 1058]],
+  ['1507_15071051_BasicAttack', 23, [1, 5, 14], [1542, 1543, 1544]],
+] as const)('keeps the released normal attack duration and every authored hit for %s', (id, duration, ticks, damageIds) => {
+  const definition = ACTION_MAP.get(id)!
+  expect(getEffectiveDurationTicks(definition, config)).toBe(duration)
+  expect(definition.directHitTimings?.map(({ tick }) => tick)).toEqual(ticks)
+  expect(definition.directHitTimings?.map(({ damageId }) => damageId)).toEqual(damageIds)
+  expect(definition.hitTimingEstimated).toBe(false)
+})
+
+it.each([
+  ['1011_10112001_ChainSkill', 28, 2, [9, 13, 22], [882, 882, 883], '1011_10114001_SelfSkill'],
+  ['1014_1014700103_ChainSkill', 26, 2, [2, 5, 20], [1035, 1036, 1037], '1014_1014101101_BasicAttack'],
+  [
+    '1507_15072012_ChainSkill', 30, 2, [4, 14, 15, 16, 17, 18, 19, 20, 21, 22],
+    [1516, ...Array<number>(8).fill(1517), 1518], '1507_15071011_BasicAttack',
+  ],
+  ['1010_10102033_ChainSkill', 22, 22, [8, 14, 16], [1914, 5004, 5005], '1010_10101011_BasicAttack'],
+] as const)('uses the earliest continuation and release hit frames for %s', (id, duration, release, hitOffsets, damageIds, followUp) => {
+  const definition = ACTION_MAP.get(id)!
+  const party = ['1001', definition.characterId, '1011'].map((character, slot) => createDefaultMemberBuild(slot, character))
+  const setup = { ...config, initialReactorEnergy: 100 }
+  const chain = { ...action(id, 0, 1), timeBasis: 'display' } as const
+  const ally = { ...action('1011_10111011_BasicAttack', Math.max(release, 5), 2), timeBasis: 'display' } as const
+
+  expect(getEffectiveDurationTicks(definition, config)).toBe(duration)
+  expect(getForegroundReleaseTicks(definition, duration)).toBe(release)
+  expect(definition.directHitTimings?.map(({ damageId }) => damageId)).toEqual(damageIds)
+  expect(ACTION_MAP.has(followUp)).toBe(true)
+  expect(prepareInsertionTick([chain], setup, 1, duration - 1, followUp, 0)).toBe(duration)
+
+  const result = simulateTimeline(party, [chain, ally], enemy, setup)
+  expect(result.warnings).toEqual([])
+  expect(result.events[0]).toMatchObject({ durationTicks: duration })
+  expect(result.events[0].directHits?.map(({ tick }) => tick)).toEqual(hitOffsets)
+})
+
+it.each([
+  ['1013_10132101_ChainSkill', [6, 10, 14, 18], '1013_10131011_BasicAttack', 24],
+  ['1509_15097001_ChainSkill', [5, 21], '1509_15091031_ChargeAttack', 27],
+] as const)('settles every hit of the 2.4-second tactical %s after switching away', (id, hitOffsets, followUp, ready) => {
+  const definition = ACTION_MAP.get(id)!
+  const party = ['1001', definition.characterId, '1011'].map((character, slot) => createDefaultMemberBuild(slot, character))
+  const setup = { ...config, initialReactorEnergy: 100 }
+  const chain = { ...action(id, 0, 1), timeBasis: 'display' } as const
+  const ally = { ...action('1011_10111011_BasicAttack', 5, 2), timeBasis: 'display' } as const
+  expect(getEffectiveDurationTicks(definition, config)).toBe(24)
+  expect(getForegroundReleaseTicks(definition, 24)).toBe(2)
+  const result = simulateTimeline(party, [chain, ally], enemy, setup)
+  expect(result.warnings).toEqual([])
+  expect(result.events[0]).toMatchObject({ durationTicks: 24 })
+  expect(result.events[0].directHits?.map(({ tick }) => tick)).toEqual(hitOffsets)
+  expect(prepareInsertionTick([chain], setup, 1, 23, followUp, 0)).toBe(ready)
+})
+
 it('uses the reviewed release windows for held and automatic actions', () => {
   const starts = [
     ['1004_10041041_SelfSkill', 2],
     ['1004_10042002_ChargeAttack', 16], ['1004_10042004_ChargeAttack', 9],
-    ['1005_10054001_standard_ChargeAttack', 15], ['1005_10054001_perfect_ChargeAttack', 15],
+    ['1005_10054001_standard_ChargeAttack', 5], ['1005_10054001_perfect_ChargeAttack', 17],
     ['1010_10102001_ChargeAttack', 9], ['1010_10102014_SelfSkill', 7],
     ['1013_10133001_SelfSkill', 4], ['1013_10132001_ChargeAttack', 4],
     ['1509_15091011_ChargeAttack', 10], ['1509_15091021_ChargeAttack', 13],
@@ -404,10 +561,72 @@ it('uses the early Tinsley release without clipping the charged hit or the actio
   const switched = simulateTimeline(party, [charge, ally], enemy, config, 50)
   expect(switched.warnings).toEqual([])
   const chargeEvent = switched.events[0]
-  expect(chargeEvent.endTick - chargeEvent.startTick).toBe(18)
+  expect(chargeEvent.endTick - chargeEvent.startTick).toBe(24)
   expect(chargeEvent.directHits).toEqual(alone.events[0].directHits)
-  expect(chargeEvent.directHits?.[0]?.tick).toBeGreaterThan(ally.startTick)
+  expect(chargeEvent.directHits?.[0]?.tick).toBeGreaterThanOrEqual(ally.startTick)
   expect(switched.snapshots.at(-1)?.slotResource[0]).toBe(1)
+})
+
+it('uses separate Cordelia A4 times for a charged follow-up, a normal follow-up, and a handoff', () => {
+  const team = [createDefaultMemberBuild(0, '1011'), createDefaultMemberBuild(1, '1001')]
+  const display = (id: string, tick: number, slot = 0) => ({ ...action(id, tick, slot), timeBasis: 'display' as const })
+  const a4 = display('1011_10111041_BasicAttack', 0)
+  const prefix = [display('1011_10113001_Ultimate', 0), a4]
+  const charge = '1011_10112011_ChargeAttack'
+  const normal = '1011_10111011_BasicAttack'
+  const ally = '1001_10011011_BasicAttack'
+  expect(prepareInsertionTick(prefix, config, 0, 1, charge, 0)).toBe(18)
+  expect(prepareInsertionTick(prefix, config, 0, 1, normal, 0)).toBe(23)
+  expect(prepareInsertionTick(prefix, config, 1, 1, ally, 0)).toBe(2)
+  expect(getRotationInsertableActions(team, prefix, enemy, config, 100, { mode: 'single' }, 0, 18)
+    .find(({ action }) => action.id === normal)).toMatchObject({ allowed: true, continuationReadyTick: 23 })
+
+  const tooEarly = [...prefix, display(normal, 18)]
+  expect(simulateTimeline(team, tooEarly, enemy, config).events.at(-1)?.warnings).toContain('前一动作的续招输入尚未解锁')
+  const legal = alignCoaxialSwitches(tooEarly, config)
+  expect(legal.steps.at(-1)?.startTick).toBe(23)
+  const result = simulateTimeline(team, legal.steps, enemy, config)
+  expect(result.warnings).toEqual([])
+  const layout = buildTimelineCardLayout(result.events, config, result.timeStopIntervals)
+  expect(layout.cards.get(a4.id)?.width).toBe(18)
+  expect(layout.continuationWaits).toEqual([expect.objectContaining({ stepId: a4.id, width: 5, ticks: 5 })])
+  const switched = simulateTimeline(team, [...prefix, display(ally, 2, 1)], enemy, config)
+  expect(switched.warnings).toEqual([])
+  expect(switched.events.find((event) => event.stepId === a4.id)?.damage)
+    .toBe(result.events.find((event) => event.stepId === a4.id)?.damage)
+})
+
+it('uses Lisa A4 active frames and a separate wait for the ordinary attack group', () => {
+  const a4 = { ...action('1009_10091041_BasicAttack', 0), timeBasis: 'display' as const }
+  expect(getEffectiveDurationTicks(ACTION_MAP.get(a4.actionId)!, config)).toBe(20)
+  expect(prepareInsertionTick([a4], config, 0, 1, '1009_10092002_level1_ChargeAttack', 0)).toBe(20)
+  expect(prepareInsertionTick([a4], config, 0, 1, '1009_10091011_BasicAttack', 0)).toBe(32)
+  expect(prepareInsertionTick([a4], config, 1, 1, '1001_10011011_BasicAttack', 0)).toBe(2)
+})
+
+it('uses Ashley A5 recovery for a shot and evaluates ammunition separately', () => {
+  const team = [createDefaultMemberBuild(0, '1501'), createDefaultMemberBuild(1, '1001')]
+  const normals = ['15011011', '15011021', '15011031', '15011041', '15011051']
+    .map((id, index) => ({ ...action(`1501_${id}_BasicAttack`, index * 20), timeBasis: 'display' as const }))
+  const a5 = normals[normals.length - 1]
+  const start = a5.startTick + 11
+  const shotId = '1501_15014001_SelfSkill'
+  const shot = { ...action(shotId, start), timeBasis: 'display' as const }
+  const opening = { ...config, initialRotationResources: { '1501': { auxiliary: 25 } } }
+  expect(prepareInsertionTick(normals, opening, 0, start, shotId, 0)).toBe(start)
+  expect(prepareInsertionTick([a5], config, 0, start, normals[0].actionId, 0)).toBe(a5.startTick + 14)
+  expect(prepareInsertionTick([a5], config, 1, a5.startTick + 1, '1001_10011011_BasicAttack', 0)).toBe(a5.startTick + 2)
+
+  const steps = [...normals, shot]
+  const result = simulateTimeline(team, steps, enemy, opening)
+  expect(result.warnings).toEqual([])
+  expect(buildTimelineCardLayout(result.events, opening, result.timeStopIntervals).continuationWaits).toEqual([])
+
+  const lowAmmo = { ...config, initialRotationResources: { '1501': { auxiliary: 0 } } }
+  const fullSweep = { ...shot, actionId: '1501_15014002_SelfSkill' }
+  const blocked = simulateTimeline(team, [...normals, fullSweep], enemy, lowAmmo)
+  expect(blocked.events.at(-1)?.weaponResourceBlocked).toBe(true)
+  expect(buildTimelineCardLayout(blocked.events, lowAmmo, blocked.timeStopIntervals).continuationWaits).toEqual([])
 })
 
 it.each([

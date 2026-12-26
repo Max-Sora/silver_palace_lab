@@ -127,6 +127,17 @@ const conditionalSelfSuitBonuses: Record<string, Record<string, number>> = {
   '11': { atkPct: 0.12 },
 }
 
+/** Service and Protection: the sheet already contains the permanent +28.8 points.
+ * Only reconcile the conditional part, in either direction, on fresh per-hit stats. */
+export function thunderRage(suitId:string|null|undefined, ampRate:number) {
+  return suitId==='2' && ampRate >= SUIT_MAP.get('2')!.threshold!.minValue
+}
+export function reconcileThunder(owner:Pick<ComputedMemberStats,'activeSuitId'|'suitThresholdMet'>, live:StatMap) {
+  if(owner.activeSuitId!=='2')return
+  const difference=Number(thunderRage(owner.activeSuitId, live.ampRate))-Number(owner.suitThresholdMet)
+  if(difference)live.ampMult+=difference*conditionalSelfSuitBonuses['2'].ampMult
+}
+
 export function applyStatBonus(stats: StatMap, key: string, value: number, charElement: ElementType): string | undefined {
   if (!key || !Number.isFinite(value) || value === 0) return
   if (key.startsWith('elemDeepening_')) {
@@ -468,7 +479,7 @@ export function computeTeamStats(
     if (suit?.threshold) {
       suitThresholdDesc = suit.threshold.desc
       const currentVal = (stats as unknown as Record<string, number>)[suit.threshold.stat] ?? 0
-      suitThresholdMet = suit.threshold.inclusive ? currentVal >= suit.threshold.minValue : currentVal > suit.threshold.minValue
+      suitThresholdMet = suit.id==='2' ? thunderRage(suit.id,currentVal) : suit.threshold.inclusive ? currentVal >= suit.threshold.minValue : currentVal > suit.threshold.minValue
       if (suitThresholdMet) {
         for (const [key, value] of Object.entries(conditionalSelfSuitBonuses[suit.id] ?? {})) {
           addStat(key, value, `行装·${suit.name}（${suit.threshold.desc}）`)

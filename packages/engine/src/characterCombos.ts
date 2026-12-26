@@ -2,6 +2,7 @@ import { ACTIONS_BY_CHAR, ACTION_MAP, RELEASE_CHARACTER_COMBOS, canAutoScheduleA
 import {
   CYNTHIA_AIR_ENHANCED, CYNTHIA_HIGHLIGHT_CONTINUE, CYNTHIA_HIGHLIGHT_LEAP, CYNTHIA_LEAP, CYNTHIA_LEAP_CONTINUE,
 } from './cynthiaLeaps'
+import { MORGANE_RETURN } from './morganeActions'
 import type { ActionDef, RotationResource } from './types'
 import { ALF_SLIDE_DODGE, ALF_SLIDE_SWITCH } from './alfActions'
 
@@ -57,6 +58,8 @@ const routes: Record<string, CharacterComboGuide[]> = {
   '1003': [
     route('1003', '满蓄第二心脏', '10032011_SelfSkill',
       { condition: '18 支特制针剂', buffs: ['全队攻击力最多 +12%，持续 50 秒', '本性 II 提供全队谐振暴击 +12%'] }),
+    route('1003', '短蓄第二心脏', '10032011_short_SelfSkill',
+      { condition: '18 支特制针剂，长按 E 0.5 秒松手。0.9 秒可脱手接自己的绝技、处决或闪避。' }),
     route('1003', '截肢锯普攻六连', '10031011_BasicAttack 10031021_BasicAttack 10031031_BasicAttack 10031041_BasicAttack 10031053_BasicAttack 10031063_BasicAttack'),
     route('1003', '点按第二心脏', '10032010_SelfSkill'),
   ],
@@ -170,6 +173,12 @@ const routes: Record<string, CharacterComboGuide[]> = {
   '1503': [
     route('1503', '双棍接长棍', '15034011_SelfSkill 15034021_SelfSkill',
       { condition: '每段消耗 60 怒意，回 1 格电能' }),
+    route('1503', '双棍接两段飞旋，再接 A3',
+      '15034011_SelfSkill 15034012_BasicAttack 15034013_BasicAttack 15031031_BasicAttack'),
+    route('1503', '双棍接飞旋，再接长棍',
+      '15034011_SelfSkill 15034012_BasicAttack 15034021_SelfSkill'),
+    route('1503', '双棍接疾冲重劈，再接 A3',
+      '15034011_SelfSkill 15032002_ChargeAttack 15031031_BasicAttack'),
     route('1503', '双棍、长棍接双截棍', '15034011_SelfSkill 15034021_SelfSkill 15034031_SelfSkill', { opening: { secondary: 20 } }),
     route('1503', '满电双截棍', '15034031_SelfSkill', { opening: { secondary: 60 } }),
     route('1503', '普攻四连', '15031011_BasicAttack 15031021_BasicAttack 15031031_BasicAttack 15031041_BasicAttack'),
@@ -302,7 +311,7 @@ for (const [characterId, guides] of Object.entries(routes)) {
   const singles = (ACTIONS_BY_CHAR.get(characterId) ?? []).filter((action) =>
     unresolvedReactiveActions[action.id] || (!action.combatUnavailableReason &&
       (action.skillType === 'Ultimate' || action.skillType === 'ChainSkill' ||
-        action.skillType === 'Execution' || !canAutoScheduleAction(action))))
+        action.skillType === 'Execution' || action.id === MORGANE_RETURN || !canAutoScheduleAction(action))))
     .map((action): CharacterComboGuide => ({
       id: action.id, name: unresolvedReactiveActions[action.id] ?? action.name, actions: [action],
       buffs: getCharacterActionGuideBuffs(action), condition: singleActionCondition(action),

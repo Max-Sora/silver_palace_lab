@@ -3,7 +3,7 @@ import { runSearch } from './searchWorker'
 import {
   ACTION_MAP, ENEMY_MAP, alignCoaxialSwitches, createDefaultFormulaConfig, createDefaultMemberBuild,
   getAllowedForegroundActionsAtTick, getAllowedForegroundActionsFromTimeline, getHudStateAtTick, normalizeRotationSteps, optimizeTimeline, prepareInsertionTick, replayRotation,
-  retryRepeatableRotations, searchRotationCandidates, searchTeamRotations, simulateTimeline, teamActionCoverage,
+  retryRepeatableRotations, searchRotationCandidates, searchTeamRotations, simulateTimeline, SWITCH_CHARACTER_ACTION_ID, teamActionCoverage,
 } from '../src'
 import { canRecommendRotation, compareOpeningBuffs, ROTATION_SEARCH_POLICIES } from '../src/rotationSearch'
 import { createStarterPlayerBox } from '../src/playerBox'
@@ -37,9 +37,23 @@ it('resumes a detached basic attack combo after a legal switch back inside its i
   const solo = simulateTimeline(party, [first], enemy, config)
   expect(replay.events[0].directHits).toEqual(solo.events[0].directHits)
   const tooSoon = simulateTimeline(party, [first, handoff, { ...next, startTick: 6 }], enemy, config)
-  expect(tooSoon.warnings[0]?.message).toContain('切人冷却')
+  expect(tooSoon.warnings[0]?.message).toContain('同一角色的前一动作尚未结束')
   const tooLate = simulateTimeline(party, [first, handoff, { ...next, startTick: 21 }], enemy, config)
   expect(tooLate.warnings[0]?.message).toContain('需在前置动作后衔接')
+})
+
+it.each([false, true])('breaks Firtho’s basic string with a one-tick gap (team handoff: %s)', (handoff) => {
+  const party = ['1003', '1501'].map((id, slot) => createDefaultMemberBuild(slot, id))
+  const first = action('firtho-a1', 0, '1003_10031011_BasicAttack', 0)
+  const ally = action('ashley-a1', 1, '1501_15011011_BasicAttack', 2)
+  const prefix = handoff ? [first, ally] : [first]
+  const end = simulateTimeline(party, prefix, enemy, config).events[0].endTick
+  const next = action('firtho-a2', 0, '1003_10031021_BasicAttack', end + 1)
+  const choices = getAllowedForegroundActionsAtTick(party, prefix, enemy, config, 0, next.startTick)
+  expect(choices.find((item) => item.action.id === next.actionId)).toMatchObject({ allowed: false, isComboFollowUp: false })
+  expect(choices.find((item) => item.action.id === first.actionId)).toMatchObject({ allowed: true, isComboFollowUp: false })
+  const replay = simulateTimeline(party, [...prefix, next], enemy, config)
+  expect(replay.events.at(-1)).toMatchObject({ damage: 0, warnings: ['需在前置动作后衔接'] })
 })
 
 it('only searches for switch-back combo links when the option is enabled', () => {
@@ -84,11 +98,12 @@ it('can resume Cordelia’s heavy after finishing Q and A4 and switching out', (
   const party = ['1011', '1501'].map((id, slot) => createDefaultMemberBuild(slot, id))
   const target = { ...enemy, initialFullUlt: true }
   const q = action('cordelia-q', 0, '1011_10113001_Ultimate', 0)
-  const a4 = action('cordelia-a4', 0, '1011_10111041_BasicAttack', 0)
-  const ally = action('ashley-a1', 1, '1501_15011011_BasicAttack', 10)
-  const heavy = action('cordelia-heavy', 0, '1011_10112011_ChargeAttack', 15)
+  const qEnd = simulateTimeline(party, [q], target, config).events[0].visualEndTick!
+  const a4 = action('cordelia-a4', 0, '1011_10111041_BasicAttack', qEnd)
+  const ally = action('ashley-a1', 1, '1501_15011011_BasicAttack', qEnd + 10)
   const prefix = simulateTimeline(party, [q, a4, ally], target, config)
   expect(prefix.warnings).toEqual([])
+  const heavy = action('cordelia-heavy', 0, '1011_10112011_ChargeAttack', prefix.events[1].visualEndTick!)
   const select = (allow: boolean) => getAllowedForegroundActionsFromTimeline(party, prefix, target, config, 0,
     heavy.startTick, heavy.startTick, allow).find(({ action: def }) => def.id === heavy.actionId)
   expect(select(true)).toMatchObject({ allowed: true, resumesCombo: true })
@@ -217,24 +232,24 @@ it('freezes the battle clock through execution, keeps the card, and blocks input
   const party = [createDefaultMemberBuild(0, '1003'), createDefaultMemberBuild(1, '1001')]
   const target = { ...enemy, stunDurationSec: 11, executionCooldownSec: 15 }
   const execution = action('execution', 0, '1003_exec_default', 10)
-  const ordinary = action('follow', 0, '1003_10031011_BasicAttack', 30)
+  const ordinary = action('follow', 0, '1003_10031011_BasicAttack', 43)
   const replay = { startInStun: true }
   const result = simulateTimeline(party, [execution, ordinary], target, config, 40, false, replay)
   expect(result.warnings).toEqual([])
-  expect(result.timeStopIntervals).toEqual([{ stepId: execution.id, startTick: 10, endTick: 30, execution: true }])
-  expect(result.events[0]).toMatchObject({ startTick: 10, endTick: 10, visualStartTick: 10, visualEndTick: 30 })
+  expect(result.timeStopIntervals).toEqual([{ stepId: execution.id, startTick: 10, endTick: 43, execution: true }])
+  expect(result.events[0]).toMatchObject({ startTick: 10, endTick: 10, visualStartTick: 10, visualEndTick: 43 })
   expect(result.events[0].directHits?.map(({ tick }) => tick)).toEqual([10, 10, 10])
   expect(result.events[1].startTick).toBe(10)
-  expect(result.totalTicks).toBe(result.visualTotalTicks! - 20)
+  expect(result.totalTicks).toBe(result.visualTotalTicks! - 33)
   const middle = calculationTickFromVisual(25, result.timeStopIntervals)
   expect(getHudStateAtTick(result, middle, 25)).toMatchObject({
     enemyStunLocked: true, enemyStunRemainSec: 10, executionReadyTick: 160,
   })
-  expect(getHudStateAtTick(result, 10, 30)?.enemyStunLocked).toBe(false)
+  expect(getHudStateAtTick(result, 10, 43)?.enemyStunLocked).toBe(false)
   const layout = buildTimelineCardLayout(result.events, config, result.timeStopIntervals)
-  expect(layout.cards.get(execution.id)?.width).toBe(20)
+  expect(layout.cards.get(execution.id)?.width).toBe(33)
   expect(layout.maskBands).toEqual([])
-  expect(prepareInsertionTick([execution], config, ordinary.slot, 12, ordinary.actionId)).toBe(30)
+  expect(prepareInsertionTick([execution], config, ordinary.slot, 12, ordinary.actionId)).toBe(43)
   expect(getAllowedForegroundActionsFromTimeline(party, result, target, config, 1, middle, 25)
     .find(({ action }) => action.id === '1001_10011011_BasicAttack')?.allowed).toBe(false)
 
@@ -246,7 +261,7 @@ it('freezes the battle clock through execution, keeps the card, and blocks input
 
   const refused = simulateTimeline(party, [execution, ordinary], target, config, 40)
   expect(refused.timeStopIntervals).toEqual([])
-  expect(refused.events[1].startTick).toBe(30)
+  expect(refused.events[1].startTick).toBe(43)
 })
 
 it.each(['quick', 'deep'] as const)('keeps the execution pause when projecting %s search results', (searchMode) => {
@@ -297,6 +312,55 @@ it('hands off a normal action 0.2s after opening, hides an immediate marker and 
   expect(tooEarly.events[1].warnings.join(' ')).toContain('合轴窗口')
 })
 
+it('switches back over a detached action at the marked tick without extending it', () => {
+  const teammate = { ...ashleyA1, startTick: 2 }
+  const marker = action('switch', 0, SWITCH_CHARACTER_ACTION_ID, 7)
+  const steps = [lisaE, teammate, marker]
+  expect(normalizeRotationSteps(steps, config, [], 0).find(({ id }) => id === marker.id)?.startTick).toBe(7)
+  const result = simulateTimeline(team, steps, enemy, config)
+  expect(result.warnings).toEqual([])
+  expect(result.events.at(-1)).toMatchObject({ startTick: 7, endTick: 7, damage: 0 })
+  expect(getHudStateAtTick(result, 6)?.activeSlot).toBe(1)
+  expect(getHudStateAtTick(result, 7)).toMatchObject({ activeSlot: 0, switchReadyTick: 12 })
+  expect(result.totalTicks).toBe(simulateTimeline(team, [lisaE, teammate], enemy, config).totalTicks)
+  const blocked = simulateTimeline(team, [lisaE, teammate, { ...marker, startTick: 6 }], enemy, config)
+  expect(blocked.events.at(-1)?.warnings[0]).toContain('切人冷却中')
+  const alreadyActive = simulateTimeline(team, [lisaE, marker], enemy, config)
+  expect(alreadyActive.events.at(-1)?.warnings[0]).toContain('已经在前台')
+})
+
+it.each(['display', 'battle'] as const)('switches back to a still-active teammate without a chain skill (%s)', (timeBasis) => {
+  const opening = { ...config, initialRotationResources: { '1501': { reactor: 100 } } }
+  const prefix = [lisaE, ashleyA1].map((step) => ({ ...step, timeBasis }))
+  const marker = { ...action('return', 0, SWITCH_CHARACTER_ACTION_ID, 7), timeBasis }
+  const chain = { ...action('chain', 0, '1009_10092011_ChainSkill', 7), timeBasis }
+  const before = simulateTimeline(team, prefix, enemy, opening)
+  const result = simulateTimeline(team, [...prefix, marker], enemy, opening)
+  expect(result.warnings).toEqual([])
+  expect(result.events.at(-1)).toMatchObject({ startTick: 7, endTick: 7, damage: 0 })
+  expect(result.events[0].directHits).toEqual(before.events[0].directHits)
+  expect(result.totalTicks).toBe(before.totalTicks)
+  const returned = getHudStateAtTick(result, 7)!
+  expect(returned).toMatchObject({ activeSlot: 0, switchReadyTick: 12 })
+  expect(returned.slotReactor[1]).toBe(100)
+
+  const choices = getAllowedForegroundActionsAtTick(team, prefix, enemy, opening, 0, 7)
+  expect(choices.find(({ action }) => action.id === chain.actionId)).toMatchObject({
+    allowed: false, reason: expect.stringContaining('仍在场上施放动作'),
+  })
+  const early = simulateTimeline(team, [...prefix, { ...marker, startTick: 6 }], enemy, opening)
+  expect(early.events.at(-1)?.warnings[0]).toContain('切人冷却中')
+  const impossibleChain = simulateTimeline(team, [...prefix, chain], enemy, opening)
+  expect(impossibleChain.events.at(-1)?.warnings[0]).toContain('仍在场上施放动作')
+
+  const endTick = before.events[0].visualEndTick ?? before.events[0].endTick
+  const afterAnimation = simulateTimeline(team, [...prefix, { ...marker, startTick: endTick }], enemy, opening)
+  expect(afterAnimation.events.at(-1)?.warnings[0]).toContain('切人时须先发动奇袭技')
+  const normalEntry = simulateTimeline(team, [...prefix, { ...chain, startTick: endTick }], enemy, opening)
+  expect(normalEntry.warnings).toEqual([])
+  expect(normalEntry.events.at(-1)?.reactorPayment).toMatchObject({ slot: 1, before: 100, after: 0 })
+})
+
 it('marks the actual early handoff at the next action start, including any display padding', () => {
   const delayed = { ...ashleyA1, startTick: 7 }
   const withHandoff = simulateTimeline(team, [lisaE, delayed], enemy, config)
@@ -334,16 +398,16 @@ it('finishes both of Alf’s A2 hits and puts both rounds in reserve after a 0.2
   const party = [createDefaultMemberBuild(0, '1004'), team[1]]
   const setup = { ...config, initialRotationResources: { '1004': { primary: 0 } } }
   const first = action('alf-a1', 0, '1004_10041011_BasicAttack', 0)
-  const second = action('alf-a2', 0, '1004_10041021_BasicAttack', 5)
-  const handoff = { ...ashleyA1, startTick: 7 }
+  const second = action('alf-a2', 0, '1004_10041021_BasicAttack', 6)
+  const handoff = { ...ashleyA1, startTick: 8 }
   const solo = simulateTimeline(party, [first, second], enemy, setup)
-  expect(prepareInsertionTick([first, second], setup, 1, 6, handoff.actionId, 0)).toBe(7)
+  expect(prepareInsertionTick([first, second], setup, 1, 7, handoff.actionId, 0)).toBe(8)
   const switched = simulateTimeline(party, [first, second, handoff], enemy, setup)
   expect(switched.warnings).toEqual([])
-  expect(buildTimelineCardLayout(switched.events).handoffs.get(second.id)).toEqual({ tick: 7, nextStepId: handoff.id })
+  expect(buildTimelineCardLayout(switched.events).handoffs.get(second.id)).toEqual({ tick: 8, nextStepId: handoff.id })
   expect(switched.events[1].directHits).toHaveLength(2)
   expect(switched.events[1].damage).toBe(solo.events[1].damage)
-  expect(getHudStateAtTick(switched, 7)?.slotResource[0]).toBe(1)
+  expect(getHudStateAtTick(switched, 8)?.slotResource[0]).toBe(1)
   expect(switched.snapshots.at(-1)?.slotResource[0]).toBe(3)
 })
 
@@ -408,7 +472,8 @@ it('clears the cooldown only after the active character’s Q and its pause end'
   expect(preview.snapshots.find(({ visualTick, activeSlot }) => visualTick === qTick && activeSlot === 2)?.switchReadyTick)
     .toBe(7)
   expect(preview.snapshots.find(({ visualTick }) => visualTick === finished)?.switchReadyTick).toBe(0)
-  const lisaA1 = action('lisa-a1', 0, '1009_10091011_BasicAttack', finished)
+  const alignedBack = Math.max(finished, buildVisualTimeline(prefix, config).spans.get(lisaE.id)!.cardEndTick)
+  const lisaA1 = action('lisa-a1', 0, '1009_10091011_BasicAttack', alignedBack)
   const swallowed = simulateTimeline(team, [lisaE, first, q, lisaA1], enemy, withEnergy)
   expect(qTick).toBe(10)
   // A duration override cannot truncate the same-slot input lock.
@@ -418,10 +483,10 @@ it('clears the cooldown only after the active character’s Q and its pause end'
     stepId: q.id, message: expect.stringContaining('同一角色的前一动作尚未结束'),
   }))
   expect(swallowed.warnings).toEqual([])
-  expect(swallowed.events.map(({ visualStartTick }) => visualStartTick)).toEqual([0, 2, qTick, finished])
+  expect(swallowed.events.map(({ visualStartTick }) => visualStartTick)).toEqual([0, 2, qTick, alignedBack])
   const crowded = [...prefix, { ...lisaA1, startTick: qTick + 1 }]
   const placed = alignCoaxialSwitches(crowded, withEnergy, 0)
-  expect(placed.steps.at(-1)?.startTick).toBe(finished)
+  expect(placed.steps.at(-1)?.startTick).toBe(alignedBack)
   expect(alignCoaxialSwitches(placed.steps, withEnergy, 0).delay).toBe(0)
   expect(simulateTimeline(team, placed.steps, enemy, withEnergy).warnings).toEqual([])
 })
@@ -581,17 +646,21 @@ it('finds Firtho’s charged team buff and keeps the required chain entry in a c
   expect(best.timeline.warnings).toEqual([])
   expect(best.timeline.rotationBalance).toMatchObject({ sustainable: true, repeatability: { warnings: [] } })
   expect(teamActionCoverage(best.timeline.events).ultimates).toBe(4)
-  expect(best.timeline.events.some(({ actionId }) => actionId === '1003_10032011_SelfSkill')).toBe(true)
   const q = best.timeline.events.find(({ actionId }) => actionId === '1001_10013001_Ultimate')!
-  const needles = best.timeline.events.find(e => e.actionId === '1003_10032011_SelfSkill')!
-  const full = best.timeline.buffSpans.find(b => b.id === 'firtho_needle_team_atk' && b.summary.includes('攻击力+12%'))!
-  expect(full.startTick).toBe(needles.startTick + 16)
+  const needles = best.timeline.events.find(e => e.actionId === '1003_10032011_short_SelfSkill')!
+  const ramp = best.timeline.buffSpans.filter(b => b.id === 'firtho_needle_team_atk')
+  expect(ramp.map(b => b.startTick - needles.startTick)).toEqual([2, 4])
+  expect(ramp[1].summary).toContain('攻击力+3%')
   expect(q.startTick).toBeLessThan(needles.startTick)
-  expect(q.activeBuffs.some(b => b.id === full.id)).toBe(false)
-  for (const actionId of ['1001_10017001_ChainSkill', '1001_10015001_Execution']) {
-    expect(best.timeline.events.some(e => e.actionId === actionId && e.damage > 0 &&
-      e.startTick >= full.startTick && e.startTick < full.endTick && e.activeBuffs.some(b => b.id === full.id))).toBe(true)
-  }
+  expect(q.activeBuffs.some(b => b.id === ramp[1].id)).toBe(false)
+  // Releasing at 0.5 s gives two layers. Never credit the earlier execution or
+  // first chain with a buff built for the second chain.
+  const links = best.timeline.events.filter(e => e.actionId === '1001_10017001_ChainSkill')
+  expect(links.map(e => e.activeBuffs.some(b => b.id === ramp[1].id))).toEqual([false, true])
+  expect(links.every(e => e.damage > 0)).toBe(true)
+  const execution = best.timeline.events.find(e => e.actionId === '1001_10015001_Execution')!
+  expect(execution.startTick).toBeLessThan(ramp[0].startTick)
+  expect(execution.activeBuffs.some(b => b.id === ramp[1].id)).toBe(false)
 }, 420_000)
 
 it('rebuilds a four-cast Ashley rotation against the resources carried into the next round', () => {

@@ -1,5 +1,7 @@
 import {excluded,dependency} from './ablation'
 import { cancelActionTail } from './actionHitSelection'
+import { FIRTHO_SHORT_CHARGE, FIRTHO_SHORT_RELEASE_TICKS, isFirthoHeldSkill } from './firthoActions'
+import { MORGANE_RETURN, MORGANE_ULTIMATE } from './morganeActions'
 import {
   CYNTHIA_GROUND_ENHANCED, CYNTHIA_LEAP, CYNTHIA_LEAP_CONTINUE, isCynthiaAirborneLeap, isCynthiaContinuation, isCynthiaLeap,
 } from './cynthiaLeaps'
@@ -18,6 +20,7 @@ import {
   REACTOR_MAX,
   RESONANCE_SPECS,
   SUPERCONDUCT_HIT_LIMIT,
+  SWITCH_CHARACTER_ACTION_ID,
   TEAM_STAMINA_MAX,
   TEAM_STAMINA_REGEN_PER_SEC,
   ZERO_DEGREE_HIT_SCALE,
@@ -27,10 +30,13 @@ import {
   requiresChainSkillOnSwitch,
   getInputReleaseActionId,
 } from './catalog'
-import { calculateHitDamage, calculateResonanceHit, getResonanceResistanceMultiplier, getRollProbability } from './damage'
+import {
+  absorbedResonancePoints, calculateHitDamage, calculateResonanceHit, getResonanceResistanceMultiplier,
+  getRollProbability, resonanceHits,
+} from './damage'
 import type { HitDamageInput } from './damage'
 import { resolveHitFlat, resolveHitSource } from './executionDamage'
-import { ALF_SLIDE, ALF_SLIDE_SWITCH, alfSlideSwitchWarning, canStartAlfSlideSwitch } from './alfActions'
+import { ALF_MORGANE_ENTRY, ALF_SLIDE, ALF_SLIDE_SWITCH, alfSlideSwitchWarning, canStartAlfSlideSwitch } from './alfActions'
 import { getRevelationResearchSkillBonus } from './revelationResearch'
 import { consumeResonanceSnapshot, type ResonanceContribution } from './resonanceSnapshot'
 import { RATE_BASE, clamp, trunc4 } from './fixed'
@@ -39,7 +45,7 @@ import { createReleaseAffixEffects } from './releaseAffixEffects'
 import { ashleyQuenchHit, cordeliaTalentHit, cynthiaFinisherSweetnessHit, cynthiaRollSugarChanges, cynthiaRollSweetnessHit,
   firthoVitality, grimmWarmupHit, gratiaShields, gunaFireflyHit, rexLightningHit, rosyFlowerHit } from './releaseActionResources'
 import { createConstellationEffects } from './constellationEffects'
-import { applyStatBonus, computeTeamStats, createZeroElemMap } from './stats'
+import { reconcileThunder, applyStatBonus, computeTeamStats, createZeroElemMap } from './stats'
 import type { ComputedMemberStats } from './stats'
 import {
   addPursuit, addStunGain, estimateActionStunGain, getHitResonanceGain, getResonanceEfficiencyMultiplier,
@@ -48,9 +54,10 @@ import {
 import { getFiniteEnemyHp } from './enemyKill'
 import { advanceWeaponResource, createWeaponResources, weaponResourceWarning } from './weaponResources'
 import { actionForBattle, CORDELIA_RIDE, CORDELIA_STAMINA_PER_TICK, hasVariableResourceTiming, isCynthiaRoll } from './variableActionHits'
+import { getContinuationReadyTicks } from './actionTimingProfiles'
 import {
   appendVisualStep, buildVisualTimeline, calculationTickFromVisual, getChargeDurationTicks, getEffectiveDurationTicks,
-  alignCoaxialSwitches, getActionCardTicks, getActionFollowUpOffset, getEstimatedDirectHitTimings,
+  alignCoaxialSwitches, getActionCardTicks, getActionFollowUpOffset, getContinuationReadyAt, getEstimatedDirectHitTimings,
   getEarliestVisualStart, getForegroundReleaseTicks, isPersistentChannel, MIN_FOREGROUND_SWITCH_GAP_TICKS, nextSwitchReadyTick,
   getDetachDurationTicks, getStepDurationTicks, isDetachFollowUp, resolveActionTiming, switchInputReadyTick,
   usesVisualTimeline, visualTickFromCalculation,
@@ -85,6 +92,17 @@ const SAME_SLOT_OVERLAP = '同一角色的前一动作尚未结束'
 const DETACH_FOLLOW_UP = '须在脱手点接同一角色的处决、绝技或闪避'
 export const EXECUTION_OVERLAP = '处决须等前台动作收招'
 export const SWITCH_REQUIRES_CHAIN = '前台角色反应釜已满，切人时须先发动奇袭技'
+const SWITCH_TARGET_ALREADY_ACTING = '该角色仍在场上施放动作，切回时不会触发奇袭技'
+const MORGANE_ENTRY_REQUIRED = '须在摩戈绝技结束时由自动切人带入阿芙'
+const MORGANE_RETURN_REQUIRED = '须在巨花存在时从后台切回摩戈'
+const MORGANE_SWITCH_REQUIRES_RETURN = '巨花存在时切回摩戈，须先发动「切回引爆」'
+
+function morganeEntryPayer(previous: TimelineEventResult | undefined, slot: number, activeSlot: number | undefined,
+  inputTick: number, visual: boolean) {
+  if (!previous || previous.actionId !== MORGANE_ULTIMATE || previous.warnings.length || activeSlot !== slot) return
+  const end = visual ? previous.visualEndTick ?? previous.endTick : previous.endTick
+  if (inputTick === end) return previous.slot
+}
 
 function overlapsForeground(
   previous: TimelineEventResult | undefined, slot: number, tick: number, displayTick?: number,
@@ -99,6 +117,14 @@ function overlapsForeground(
   const offset = input - start
   const duration = end - start
   return getForegroundReleaseTicks(priorAction, duration, offset) > offset
+}
+
+function isActionStillRunning(event: TimelineEventResult | undefined, tick: number, displayTick?: number): boolean {
+  if (!event) return false
+  const start = displayTick === undefined ? event.startTick : event.visualStartTick ?? event.startTick
+  const end = displayTick === undefined ? event.endTick : event.visualEndTick ?? event.endTick
+  const input = displayTick ?? tick
+  return start <= input && input < end
 }
 
 const BUFF_LINE_COLORS = ['#2b6cb0', '#d97706', '#059669', '#9333ea', '#e11d48', '#0891b2']
@@ -163,9 +189,12 @@ export interface TimelineCarryover {
 }
 
 interface TimelineReplayOptions {
+  /** Offline fixed-gear scoring only. Still retain every stun transition, including same-tick order. */
+  compactHud?: boolean
   /** Only for a single bounded trial. The action itself may finish after this tick. */
   battleWindowTicks?: number
   teamStats?: ReturnType<typeof computeTeamStats>
+  effectiveSkillLevel?: number
   cyclic?: boolean
   startInStun?: boolean
   carryover?: TimelineCarryover
@@ -249,7 +278,7 @@ function lastValidActionForSlot(events: readonly TimelineEventResult[], slot: nu
   visualTick = Infinity, skipWeavedBasics = false) {
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i]
-    if (event.slot === slot && event.startTick <= throughTick && (event.visualStartTick ?? event.startTick) <= visualTick &&
+    if (event.actionId !== SWITCH_CHARACTER_ACTION_ID && event.slot === slot && event.startTick <= throughTick && (event.visualStartTick ?? event.startTick) <= visualTick &&
         !event.warnings.length && !(skipWeavedBasics && ACTION_MAP.get(event.actionId)?.canWeaveIntoBasic)) return event
   }
 }
@@ -260,16 +289,27 @@ export function canResumeComboFrom(actionId: string): boolean {
 }
 
 function comboPredecessor(foreground: TimelineEventResult | undefined, personal: TimelineEventResult | undefined) {
-  if (!personal || personal.slot === foreground?.slot || canResumeComboFrom(personal.actionId)) return personal
+  if (!personal || (personal.slot === foreground?.slot && foreground.actionId !== SWITCH_CHARACTER_ACTION_ID) ||
+      canResumeComboFrom(personal.actionId)) return personal
 }
 
-function continuesCombo(action: ActionDef, previous: TimelineEventResult | undefined, tick: number, inputTick: number) {
+export function isComboInputInTime(action: ActionDef, previous: TimelineEventResult, tick: number, inputTick: number,
+  config: FormulaConfig) {
+  if (action.followUpWindows) {
+    return inputTick <= (previous.visualEndTick ?? previous.endTick) && getActionFollowUpOffset(action,
+      { ...previous, startTick: previous.visualStartTick ?? previous.startTick }, previous.slot, inputTick) !== undefined
+  }
+  return tick <= previous.endTick || inputTick === startOfContinuation(previous, action, config)
+}
+
+function continuesCombo(action: ActionDef, previous: TimelineEventResult | undefined, tick: number, inputTick: number,
+  config: FormulaConfig) {
   if (!previous || previous.warnings.length) return false
   if (previous.actionId === CORDELIA_RIDE && tick < previous.endTick) return false
-  if (action.followUpWindows) return getActionFollowUpOffset(action,
-    { ...previous, startTick: previous.visualStartTick ?? previous.startTick }, previous.slot, inputTick) !== undefined
+  if (!isComboInputInTime(action, previous, tick, inputTick, config)) return false
+  if (action.followUpWindows) return true
   const prior = ACTION_MAP.get(previous.actionId)
-  return Boolean((action.enforceCombo || !action.isComboStarter) && prior && tick - previous.endTick <= 15 &&
+  return Boolean((action.enforceCombo || !action.isComboStarter) && prior &&
     matchesComboPredecessor(action, prior))
 }
 
@@ -284,7 +324,7 @@ function followUpInputWarning(action: ActionDef, foreground: TimelineEventResult
   if (foreground && foreground.slot !== slot && !foreground.warnings.length && isCynthiaContinuation(foreground.actionId)) {
     return '跃击续接须保持前台，接完后才可切人'
   }
-  if (foreground?.slot !== slot && personal && isCynthiaLeap(personal.actionId) &&
+  if ((foreground?.slot !== slot || foreground.actionId === SWITCH_CHARACTER_ACTION_ID) && personal && isCynthiaLeap(personal.actionId) &&
       isCynthiaLeap(action.id) && action.followUpWindows) {
     return '跃击切人后不能续接，须等自然落地'
   }
@@ -317,15 +357,16 @@ function matchesComboPredecessor(action: ActionDef, previous: ActionDef) {
   return action.requiredPrevSkillIds.includes(previous.skillId) || action.requiredPrevActionIds?.includes(previous.id)
 }
 
-function getActionSkillLevelIndex(action: ActionDef, build: TeamMemberBuild): number {
+function getActionSkillLevelIndex(action: ActionDef, build: TeamMemberBuild, effectiveSkillLevel?: number): number {
   let category: keyof TeamMemberBuild['skillLevels'] = 'basic'
   if (action.skillType === 'SelfSkill') category = 'skill'
   else if (action.skillType === 'Ultimate') category = 'ultimate'
   else if (action.skillType === 'ChainSkill') category = 'chain'
-  const isSkill = ['BasicAttack', 'ChargeAttack', 'SelfSkill', 'Ultimate', 'ChainSkill'].includes(action.skillType)
+  // The release skill growth table groups execution hits with basic attacks.
+  const isSkill = ['BasicAttack', 'ChargeAttack', 'Execution', 'SelfSkill', 'Ultimate', 'ChainSkill'].includes(action.skillType)
   const bonus = isSkill && build.revelationId && REVELATION_MAP.has(build.revelationId) && build.revelationResearch
     ? getRevelationResearchSkillBonus(build.revelationResearch, category) : 0
-  const lv = getBaseSkillLevel(build, category) + bonus
+  const lv = effectiveSkillLevel ?? getBaseSkillLevel(build, category) + bonus
   return Math.max(0, Math.min(action.scalesLv1To20.length - 1, lv - 1))
 }
 
@@ -731,7 +772,7 @@ function simulateTimelinePass(
       const { name, durationTicks } = action.teamShield
       let { summary } = action.teamShield
       if (action.characterId === '1502') {
-        const level = getActionSkillLevelIndex(action, build)
+        const level = getActionSkillLevelIndex(action, build, replay?.effectiveSkillLevel)
         const { scale, flat } = gratiaShields[Number(build.constellation >= 1)]
         const stats = buildRuntimeStats(computed.stats, buffs, build.slot, tick).stats
         const amount = stats.hp * scale[level] / 100 + flat[level]
@@ -856,6 +897,7 @@ function simulateTimelinePass(
   const events: TimelineEventResult[] = []
   const latestChannelBySlot = new Map<number, TimelineEventResult>()
   const slotCardEnds = new Map<number, number>()
+  const lastCastBySlot = new Map<number, TimelineEventResult>()
   let lastForegroundEvent: TimelineEventResult | undefined
   const warnings: TimelineResult['warnings'] = []
   const slotDamage: Record<number, number> = { 0: 0, 1: 0, 2: 0, 3: 0 }
@@ -894,6 +936,7 @@ function simulateTimelinePass(
   const activeFirthoHealing = new Map<number, { amount: number }>()
 
   const snapshots: CursorHudState[] = []
+  const stunSamples: StunSample[] = replay?.compactHud ? [] : snapshots
   const pendingTalentEnergy: Array<{ tick: number; slot: number; energy: number; ultimate?: boolean }> = []
   function scheduleTalentEnergy(event: (typeof pendingTalentEnergy)[number]) {
     pendingTalentEnergy.push(event)
@@ -928,6 +971,10 @@ function simulateTimelinePass(
   }
 
   const recordSnapshot = (tick: number, visualTick?: number) => {
+    if (replay?.compactHud) {
+      stunSamples.push({ tick, visualTick, enemyStunStartTick, enemyStunEndTick })
+      return
+    }
     const isStunned = tick >= enemyStunStartTick && tick < enemyStunEndTick
     const isStunLocked = isStunned && tick < stunLockEndTick
     const remainTicks = isStunned ? getStunRemainingTicks(tick, enemyStunEndTick, stunLockEndTick) : 0
@@ -947,6 +994,7 @@ function simulateTimelinePass(
       timeSec: Number((tick / 10).toFixed(1)),
       activeSlot,
       switchReadyTick,
+      ...(morganeFlowerBursts.size && { morganeFlowerSlots: [...morganeFlowerBursts.keys()] }),
       enemyStun: isStunned ? getStunWindowGauge(enemy.maxStun, remainTicks, stunDurationTicks) : Math.round(enemyStun),
       enemyMaxStun: enemy.maxStun,
       enemyStunned: isStunned,
@@ -1075,10 +1123,11 @@ function simulateTimelinePass(
       const spec = RESONANCE_SPECS[element]
       const hits = element === '凝结' && event.characterId === '1008' && members.get(slot)?.talentPassive
         ? [...spec.hits, [20, ZERO_DEGREE_HIT_SCALE] as const, [23, ZERO_DEGREE_HIT_SCALE] as const]
-        : spec.hits
+        : resonanceHits(element, enemy)
       const firstScale = hits[0]?.[1] ?? 0
       const firstHit = calculateResonanceHit(burstInput, firstScale)
       const resonance: TimelineResonanceEvent = {
+        ...(enemy.targetCount === 2 && { targetCount: 2, absorbedPoints: absorbedResonancePoints(element, enemy) }),
         id: `${event.stepId}:${resonanceCount}`, stepId: event.stepId, slot, triggerTick, visualTick,
         element, effectName: spec.name, pipeline: burstInput.pipeline, damage: 0, hits: [],
         panel: {
@@ -1175,7 +1224,7 @@ function simulateTimelinePass(
     const visualTick = visualTickFromCalculation(tick, visualTimeline?.intervals, 'before')
     queueActionEvent(tick, visualTick, () => {
       const [, , , , resonanceLevels, scales] = grimmWarmupHit
-      const level = getActionSkillLevelIndex(action, member)
+      const level = getActionSkillLevelIndex(action, member, replay?.effectiveSkillLevel)
       const current = buildRuntimeStats(grimm.stats, buffs, grimmSlot, tick, '电激')
       const stunned = tick >= enemyStunStartTick && tick < enemyStunEndTick
       const input: HitDamageInput = { stats: current.stats, enemy: enemyWithResistanceDebuffs('电激', tick),
@@ -1227,6 +1276,7 @@ function simulateTimelinePass(
   function scheduleFirthoVitality(action: ActionDef, event: TimelineEventResult, build: TeamMemberBuild, computed: ComputedMemberStats,
     skillLevel: number) {
     const { slot, startTick, endTick, durationTicks, characterName } = event
+    const healTick = action.id === FIRTHO_SHORT_CHARGE ? startTick + FIRTHO_SHORT_RELEASE_TICKS : endTick
     const { costValue, costIntervalTicks, costPulseCount, heals } = firthoVitality
     const count = Math.min(costPulseCount, Math.floor(getChargeDurationTicks(action, durationTicks) / costIntervalTicks))
     const firstPulse = startTick + costIntervalTicks
@@ -1269,15 +1319,15 @@ function simulateTimelinePass(
       }
     }
     const periodicHeal = { amount: 0 }
-    queueActionEvent(endTick, visualAt(endTick), () => {
+    queueActionEvent(healTick, visualAt(healTick), () => {
       // Guide §1.5 freezes the source panel when the periodic effect is applied.
-      const source = buildRuntimeStats(computed.stats, buffs, slot, endTick).stats
+      const source = buildRuntimeStats(computed.stats, buffs, slot, healTick).stats
       periodicHeal.amount = scaleHeal(heals[1], source)
       activeFirthoHealing.set(slot, periodicHeal)
-      healParty(endTick, scaleHeal(heals[0], source), source)
+      healParty(healTick, scaleHeal(heals[0], source), source)
     })
     for (let second = 1; second <= 12; second++) {
-      const tick = endTick + second * 10
+      const tick = healTick + second * 10
       queueActionEvent(tick, visualAt(tick), () => {
         if (activeFirthoHealing.get(slot) !== periodicHeal) return
         const source = buildRuntimeStats(computed.stats, buffs, slot, tick).stats
@@ -1358,6 +1408,21 @@ function simulateTimelinePass(
   recordSnapshot(0)
   const detachWarnings = new Map<string, string>()
 
+  const switchForeground = (slot: number, tick: number, visualTick: number, action?: ActionDef) => {
+    const switched = activeSlot !== slot
+    switchReadyTick = nextSwitchReadyTick(switchReadyTick, tick, switched, action)
+    if (!switched) return
+    if (rideStaminaTicks.size) {
+      rideStaminaTicks.clear()
+      staminaResumeTick = tick
+    }
+    catalysts.onSwitch(activeSlot, tick)
+    motiveBuffs.onSwitch(activeSlot, tick)
+    activeSlot = slot
+    weapon.setActiveSlot(slot)
+    morganeFlowerBursts.get(slot)?.(tick, visualTick)
+  }
+
   for (const [index, step] of sortedSteps.entries()) {
     const build = team.find((m) => m.slot === step.slot)
     const computed = members.get(step.slot)
@@ -1384,6 +1449,7 @@ function simulateTimelinePass(
     const cast = actionForBattle(catalogAction, durationTicks, weapon.values.primary[step.slot], teamStamina, build.constellation)
     const action = detach !== undefined || followUpOffset === undefined || isCynthiaContinuation(cast.id)
       ? cast : cancelActionTail(cast, followUpOffset)
+    const firthoHeldSkill = isFirthoHeldSkill(action)
     const visualPosition = visualSpan ? { visualStartTick: step.startTick, visualEndTick: visualSpan.endTick } : {}
     const endTick = startTick + durationTicks
     if (endTick > lastEndTick) lastEndTick = endTick
@@ -1395,7 +1461,18 @@ function simulateTimelinePass(
     const detachPosition = detach !== undefined ? { detachDurationTicks: detach } : {}
 
     const reactorBefore = slotReactor[step.slot]
-    const reactorPayer = action.skillType === 'ChainSkill' ? activeSlot : step.slot
+    const autoEntry = action.id === ALF_MORGANE_ENTRY
+    const morganeReturn = action.id === MORGANE_RETURN
+    const mustReturnMorgane = activeSlot !== step.slot && morganeFlowerBursts.has(step.slot)
+    const switchOnly = action.id === SWITCH_CHARACTER_ACTION_ID
+    const displayTick = visualSpan && step.startTick
+    const personal = lastCastBySlot.get(step.slot)
+    const returningToRunningAction = activeSlot !== step.slot && isActionStillRunning(personal, startTick, displayTick)
+    const foregroundCast = lastForegroundEvent?.actionId === SWITCH_CHARACTER_ACTION_ID
+      ? lastCastBySlot.get(activeSlot) : lastForegroundEvent
+    const autoEntryPayer = autoEntry ? morganeEntryPayer(lastForegroundEvent, step.slot, activeSlot,
+      visualSpan ? step.startTick : startTick, !!visualSpan) : undefined
+    const reactorPayer = autoEntryPayer ?? (action.skillType === 'ChainSkill' ? activeSlot : step.slot)
     const payerBefore = slotReactor[reactorPayer]
     const payerName = reactorPayer === step.slot ? undefined : memberBySlot.get(reactorPayer)?.characterId
     const reactorPayerName = (payerName && CHARACTER_MAP.get(payerName)?.name) || ch.name
@@ -1413,6 +1490,14 @@ function simulateTimelinePass(
       events.at(-1), step.slot, startTick, visualTimeline?.intervals,
     ) : undefined
     let blockedReason = chargeErrors.get(step.id) ?? action.combatUnavailableReason
+    if (!blockedReason && switchOnly && activeSlot === step.slot) blockedReason = '该角色已经在前台'
+    if (!blockedReason && autoEntry && autoEntryPayer === undefined) blockedReason = MORGANE_ENTRY_REQUIRED
+    if (!blockedReason && morganeReturn && !mustReturnMorgane) blockedReason = MORGANE_RETURN_REQUIRED
+    if (!blockedReason && !morganeReturn && mustReturnMorgane) blockedReason = MORGANE_SWITCH_REQUIRES_RETURN
+    if (!blockedReason && switchOnly && lastForegroundEvent?.detachDurationTicks !== undefined &&
+        (lastForegroundEvent.visualEndTick ?? lastForegroundEvent.endTick) === (visualSpan ? step.startTick : startTick)) {
+      blockedReason = DETACH_FOLLOW_UP
+    }
     if (!blockedReason && action.skillId === `${ch.id}_dodge`) {
       const previous = sortedSteps[index - 1]
       const release = previous && getDetachDurationTicks(ACTION_MAP.get(previous.actionId), formulaConfig, previous)
@@ -1430,15 +1515,18 @@ function simulateTimelinePass(
     if (!blockedReason && !previewWeaponResources && startTick < lockedForegroundUntil) {
       blockedReason = '前一动作仍在持续蓄力或收招'
     }
-    const displayTick = visualSpan && step.startTick
     if (!blockedReason && !previewWeaponResources) {
-      const previousCast = isPersistentChannel(action) ? latestChannelBySlot.get(step.slot) : lastForegroundEvent
-      if (overlapsSameSkill(previousCast, action, step.slot, startTick, displayTick)) {
+      const previousCast = isPersistentChannel(action) ? latestChannelBySlot.get(step.slot) : foregroundCast
+      if (returningToRunningAction && action.skillType === 'ChainSkill' && !autoEntry) {
+        blockedReason = SWITCH_TARGET_ALREADY_ACTING
+      } else if (overlapsSameSkill(previousCast, action, step.slot, startTick, displayTick)) {
         blockedReason = REPEATED_ACTION_OVERLAP
-      } else if ((displayTick ?? startTick) < (slotCardEnds.get(step.slot) ?? 0)) {
+      } else if (!switchOnly && (displayTick ?? startTick) < (slotCardEnds.get(step.slot) ?? 0)) {
         blockedReason = followUpInputWarning(action, lastForegroundEvent,
-          lastValidActionForSlot(events, step.slot, startTick, step.startTick), step.slot, step.startTick) ?? SAME_SLOT_OVERLAP
-      } else if (overlapsForeground(lastForegroundEvent, step.slot, startTick, displayTick)) {
+          personal, step.slot, step.startTick) ?? SAME_SLOT_OVERLAP
+      } else if (!switchOnly && personal && (displayTick ?? startTick) < startOfContinuation(personal, action, formulaConfig)) {
+        blockedReason = '前一动作的续招输入尚未解锁'
+      } else if (overlapsForeground(foregroundCast, step.slot, startTick, displayTick)) {
         blockedReason = action.skillType === 'Execution' ? EXECUTION_OVERLAP : FOREGROUND_OVERLAP
       }
     }
@@ -1450,12 +1538,13 @@ function simulateTimelinePass(
         !canStartAlfSlideSwitch(startTick, switchReadyTick, activeSlot === step.slot)) {
       blockedReason = '须在阿芙已在前台且能及时切人时使用'
     }
-    if (!blockedReason && !previewWeaponResources && action.skillType !== 'ChainSkill' &&
+    if (!blockedReason && !previewWeaponResources && action.skillType !== 'ChainSkill' && !morganeReturn &&
+      !(switchOnly && returningToRunningAction) &&
       requiresChainSkillOnSwitch(activeSlot, step.slot, slotReactor[activeSlot])) {
       blockedReason = SWITCH_REQUIRES_CHAIN
     }
     let resumedComboFrom: string | undefined
-    if (!blockedReason && !previewWeaponResources && !autoFinisher) {
+    if (!blockedReason && !previewWeaponResources && !autoFinisher && !switchOnly) {
       const foreground = lastForegroundEvent
       const priorInput = lastValidActionForSlot(events, step.slot, startTick, step.startTick)
       const priorBasic = ch.id === '1007' && action.skillType === 'BasicAttack'
@@ -1467,11 +1556,11 @@ function simulateTimelinePass(
         auxiliary: weapon.values.auxiliary[step.slot], reserve: weapon.values.reserve[step.slot],
       })
       const previous = comboPredecessor(foreground, priorBasic)
-      const linked = continuesCombo(action, previous, startTick, step.startTick)
+      const linked = continuesCombo(action, previous, startTick, step.startTick, formulaConfig)
       if (!blockedReason && action.enforceCombo && !linked) blockedReason = '需在前置动作后衔接'
-      if (linked && foreground?.slot !== step.slot) resumedComboFrom = previous?.stepId
+      if (linked && (foreground?.slot !== step.slot || foreground.actionId === SWITCH_CHARACTER_ACTION_ID)) resumedComboFrom = previous?.stepId
     }
-    if (!blockedReason && action.skillType === 'ChainSkill' && !previewWeaponResources &&
+    if (!blockedReason && action.skillType === 'ChainSkill' && !autoEntry && !previewWeaponResources &&
       activeSlot === step.slot && memberBySlot.size > 1) {
       blockedReason = '该角色当前已在前台，需切人触发奇袭技'
     }
@@ -1491,10 +1580,12 @@ function simulateTimelinePass(
     if (!blockedReason && (action.requiresStunned || action.skillType === 'Execution') && startTick < executionReadyTick) {
       blockedReason = `处决冷却中（剩 ${((executionReadyTick - startTick) / 10).toFixed(1)}s）`
     }
-    if (blockedReason) {
-      warnings.push({ tick: startTick, stepId: step.id, message: `${ch.name} ${action.name}: ${blockedReason}` })
-      if (replay?.stopOnWarning?.(blockedReason)) break
-      events.push({
+    if (blockedReason || switchOnly) {
+      if (blockedReason) {
+        warnings.push({ tick: startTick, stepId: step.id, message: `${ch.name} ${action.name}: ${blockedReason}` })
+        if (replay?.stopOnWarning?.(blockedReason)) break
+      }
+      const event: TimelineEventResult = {
         stepId: step.id, slot: step.slot, characterId: ch.id, characterName: ch.name,
         actionId: action.id, actionName: action.name, shortName: action.shortName, skillType: action.skillType,
         element: action.element, startTick, endTick, durationTicks, damage: 0,
@@ -1509,8 +1600,15 @@ function simulateTimelinePass(
         isStunnedHit: false, reactorBefore, reactorAfter: reactorBefore, ultBefore, ultAfter: ultBefore,
         stunBefore: Math.round(stunBefore), stunAfter: Math.round(stunBefore),
         stunApplied: 0, stunPotentialWhileStunned: 0,
-        warnings: [blockedReason], weaponResourceBlocked: !action.combatUnavailableReason, activeBuffs: [],
-      })
+        warnings: blockedReason ? [blockedReason] : [],
+        weaponResourceBlocked: !!blockedReason && !action.combatUnavailableReason, activeBuffs: [],
+      }
+      events.push(event)
+      if (!blockedReason) {
+        switchForeground(step.slot, startTick, step.startTick)
+        lastForegroundEvent = event
+        recordSnapshot(startTick, visualPosition.visualStartTick)
+      }
       pendingCheckpoints.add(endTick)
       continue
     }
@@ -1528,23 +1626,11 @@ function simulateTimelinePass(
       }
       weapon.clearTrack(gunaSlot, 'auxiliary')
     }
-    const switchesIn = activeSlot !== step.slot
-    if (switchesIn && rideStaminaTicks.size) {
-      rideStaminaTicks.clear()
-      staminaResumeTick = startTick
-    }
-    switchReadyTick = nextSwitchReadyTick(switchReadyTick, startTick, switchesIn)
+    switchForeground(step.slot, startTick, step.startTick, autoEntry ? action : undefined)
     if (action.skillType === 'Ultimate') {
       queueActionEvent(endTick, visualSpan?.endTick ?? endTick, () => { switchReadyTick = 0 })
       pendingDirectHits.sort((a, b) => a.visualTick - b.visualTick)
     }
-    if (switchesIn) {
-      catalysts.onSwitch(activeSlot, startTick)
-      motiveBuffs.onSwitch(activeSlot, startTick)
-    }
-    activeSlot = step.slot
-    weapon.setActiveSlot(step.slot)
-    if (switchesIn) morganeFlowerBursts.get(step.slot)?.(startTick, step.startTick)
     const pendingQuenchEnd = ashleyQuenchEndTicks[step.slot]
     const pausesQuench = action.id === '1501_15014102_ChargeAttack' && build.constellation >= 2 &&
       pendingQuenchEnd !== undefined && startTick < pendingQuenchEnd
@@ -1575,7 +1661,7 @@ function simulateTimelinePass(
       additionalResources.push({ track: 'primary', delta: 60 })
       slotCooldowns[step.slot].rexRageRefund = startTick + 100
     }
-    const timeAdjustsResources = visualSpan && !action.timeStopMaskTicks && resourceChanges.length && !hasVariableResourceTiming(action)
+    const timeAdjustsResources = visualSpan && action.timeStopMaskTicks === undefined && resourceChanges.length && !hasVariableResourceTiming(action)
     const doublesPetals = build.constellation >= 4 && action.characterId === '1504' && action.skillType === 'BasicAttack'
     const durationAdjusted = rollsForSugar || timeAdjustsResources || doublesPetals || additionalResources.length
       ? { ...action, weaponResources: [
@@ -1651,7 +1737,7 @@ function simulateTimelinePass(
       })
     } else if (action.staminaCost !== 0) applyStamina(startTick, dodging)
 
-    if (!stepWarnings.length && !action.gunaPractice) {
+    if (!stepWarnings.length && !action.gunaPractice && !morganeReturn) {
       if (!dodging) catalysts.onCast(step.slot, action, startTick, endTick)
       if (action.staminaCost > 0 && action.dodgeStaminaSpendTick === undefined) affixEffects.trigger(step.slot, startTick, 'stamina', action)
       if (successfulParry) {
@@ -1665,7 +1751,7 @@ function simulateTimelinePass(
 
     let consumedUltimateDmg = 0
     // Trigger action start buffs
-    if (!stepWarnings.length && !successfulParry && !dodging && !action.gunaPractice) {
+    if (!stepWarnings.length && !successfulParry && !dodging && !action.gunaPractice && !morganeReturn) {
       if (action.characterId === '1509' && action.ultCost > 0) {
         consumedUltimateDmg = affixEffects.consumeTinsleyUltimateBonus(step.slot, startTick, expireBuff)
       }
@@ -1689,7 +1775,7 @@ function simulateTimelinePass(
       if (skillReactorGain) grantReactorEnergy(step.slot, skillReactorGain)
       const constellationUlt = constellationEffects.onCast(step.slot, action, startTick, endTick)
       if (constellationUlt) changeUltimateEnergy(step.slot, constellationUlt)
-      if (action.id === '1003_10032011_SelfSkill' && build.constellation >= 4) {
+      if (firthoHeldSkill && build.constellation >= 4) {
         const chargeTicks = Math.min(16, getChargeDurationTicks(action, endTick - startTick))
         for (let elapsed = 2; elapsed <= chargeTicks; elapsed += 2) {
           scheduleTalentEnergy({ slot: step.slot, tick: startTick + elapsed, energy: 2, ultimate: true })
@@ -1710,7 +1796,7 @@ function simulateTimelinePass(
     const { activeInfos, catalystMods, targetDamageTakenPct } = openingStats
     const liveStats = catalysts.hitStats(step.slot, action, startTick, openingStats.stats)
     openingStats.stats = liveStats
-    if (computed.activeSuitId === '2' && !computed.suitThresholdMet && liveStats.ampRate >= 0.5) liveStats.ampMult += 0.288
+    reconcileThunder(computed, liveStats)
     if (isAshleyFinisher) {
       ashleyQuenchEndTicks[step.slot] = undefined
       ashleyQuenchSchedules[step.slot] = undefined
@@ -1720,7 +1806,7 @@ function simulateTimelinePass(
         }
       }
     }
-    const skillLevelIndex = getActionSkillLevelIndex(action, build)
+    const skillLevelIndex = getActionSkillLevelIndex(action, build, replay?.effectiveSkillLevel)
     const baseScale = action.scalesLv1To20[skillLevelIndex] ?? action.scalesLv1To20[0] ?? 1
     const visualStart = visualPosition.visualStartTick ?? startTick
     const visualDuration = (visualSpan?.endTick ?? endTick) - visualStart
@@ -1732,7 +1818,7 @@ function simulateTimelinePass(
     const estimatedTimings = getEstimatedDirectHitTimings(action, originalDuration ??
       (estimatesUseVisualClock ? visualDuration : durationTicks))
     const executionPaused = action.skillType === 'Execution' && (visualSpan?.duration === 0 || step.timeBasis === 'battle')
-    const cinematicUltimateHits = action.skillType === 'Ultimate' && action.timeStopMaskTicks &&
+    const cinematicUltimateHits = action.skillType === 'Ultimate' && action.timeStopMaskTicks !== undefined &&
       durationTicks === 0 && !action.hitsContinueAfterAction
     const rawTimings = action.directHitTimings ?? estimatedTimings
     // The previous execution offsets were measured in battle ticks. Settle them in order at the end of the pause.
@@ -1779,7 +1865,7 @@ function simulateTimelinePass(
       enemyPursuit = actionPursuit
     }
 
-    const equipmentHitModifiers = (hitTick: number, stats: StatMap, hitAction = action) => {
+    const equipmentHitModifiers = (hitTick: number, stats: StatMap, hitAction = action, damageId?: number) => {
       const modifiers = releaseEquipment.hitModifiers(
         build, hitAction, hitTick, stats, catalysts.getHealthRatio(step.slot, hitTick), members,
         (slot) => {
@@ -1788,7 +1874,7 @@ function simulateTimelinePass(
         },
       )
       return { ...modifiers, extraGeneralDmgPct: modifiers.extraGeneralDmgPct +
-        talentEffects.extraSkillDamage(step.slot, hitAction, hitTick) }
+        talentEffects.extraSkillDamage(step.slot, hitAction, hitTick, damageId) }
     }
     // Calculate Direct Action Damage
     const motiveHitStats = motiveBuffs.hitStats(step.slot, startTick, liveStats, activeSlot,
@@ -1833,12 +1919,6 @@ function simulateTimelinePass(
     const timedUlt = directTimings?.some((hit) => hit.ultGain !== undefined)
     const timedStun = directTimings?.some((hit) => hit.stunGain !== undefined)
     const fixedReactor = action.reactorGain - timedReactor
-    // The video shows the charge covering allies whose actions still overlap its opening.
-    // Count actors once; a teammate's coverage only repeats the reactor affix, not the enemy hit.
-    const firthoCoveredAllies = action.id === '1003_10032011_SelfSkill'
-      ? new Set(events.filter((event) => event.slot !== step.slot && !event.warnings.length &&
-        (event.visualEndTick ?? event.endTick) > step.startTick).map(({ slot }) => slot)).size
-      : 0
     const skillHitReactor = affixEffects.actionReactorGain(step.slot, 'hit', action)
     const normalTalentReactor = !directTimings && hitDamage > 0 && action.skillType === 'BasicAttack'
       ? talentReactorGain(step.slot, startTick, 'basicReactor') : 0
@@ -1846,7 +1926,7 @@ function simulateTimelinePass(
     if (!stepWarnings.length) {
       grantHitEnergy(step.slot, successfulParry ? enemy.parryReactorGain ?? 0 :
         (Math.abs(fixedReactor) > 0.00051 ? fixedReactor : 0) + catalystReactor + normalTalentReactor +
-          (!directTimings && hitDamage > 0 ? skillHitReactor * (action.hitCount + firthoCoveredAllies) : 0),
+          (!directTimings && hitDamage > 0 ? skillHitReactor * action.hitCount : 0),
         timedUlt ? 0 : action.ultGain, liveStats.ultChargeEff)
     }
 
@@ -1903,6 +1983,7 @@ function simulateTimelinePass(
       if (isPersistentChannel(action)) latestChannelBySlot.set(step.slot, event)
       slotCardEnds.set(step.slot, visualSpan?.cardEndTick ??
         (executionPaused ? endTick : Math.max(endTick, startTick + cardDuration)))
+      lastCastBySlot.set(step.slot, event)
       lastForegroundEvent = event
     }
     if (!stepWarnings.length && action.skillType === 'ChainSkill') triggerGrimmWarmup(event)
@@ -1941,7 +2022,7 @@ function simulateTimelinePass(
     if (directTimings) {
       const hitAction = action
       const hits: NonNullable<TimelineEventResult['directHits']> = []
-      const morganeUltimate = hitAction.id === '1507_15073001_Ultimate'
+      const morganeUltimate = hitAction.id === MORGANE_ULTIMATE
       let morganeDetonationPending = hitAction.id === '1507_15071071_pain_ChargeAttack'
       const roseFinisher = hitAction.id === '1504_15044002_SelfSkill'
       const isCordeliaBasic = /^(10111011|10111021|10111031|10111041)$/.test(hitAction.skillId)
@@ -1980,7 +2061,7 @@ function simulateTimelinePass(
         const reactorBeforeHit = slotReactor[step.slot]
         const ultBeforeHit = slotUlt[step.slot]
         const current = buildRuntimeStats(computed.stats, buffs, step.slot, tick, effectAction.element, quenchPulse)
-        if (computed.activeSuitId === '2' && !computed.suitThresholdMet && current.stats.ampRate >= 0.5) current.stats.ampMult += 0.288
+        reconcileThunder(computed, current.stats)
         let batchDamage = 0
         let landedHits = 0
         let stunnedDamage = 0
@@ -2010,7 +2091,7 @@ function simulateTimelinePass(
           const hitStats = trackedBasic ? { ...affixStats, basicDmg: affixStats.basicDmg + 0.5 } : affixStats
           const morganePainBonus = build.constellation >= 3 && hitAction.id === '1507_15071071_pain_ChargeAttack' &&
             timing.damageId === 1508 ? 0.42 : 0
-          const directHitInput = { ...hitInput, ...equipmentHitModifiers(tick, hitStats, effectAction),
+          const directHitInput = { ...hitInput, ...equipmentHitModifiers(tick, hitStats, effectAction, timing.damageId),
             enemy: enemyWithResistanceDebuffs(effectAction.element, tick),
             stats: morganePainBonus ? { ...hitStats, finalDmgPct: (hitStats.finalDmgPct ?? 0) + morganePainBonus } : hitStats,
             skillType: effectAction.skillType, isAssistantAttack: effectAction.isAssistantAttack,
@@ -2052,7 +2133,7 @@ function simulateTimelinePass(
           const talentGain = damage.expectedDamage > 0 && hitAction.skillType === 'BasicAttack'
             ? talentReactorGain(step.slot, tick, 'basicReactor') : 0
           const skillReactor = !attachedHit && damage.expectedDamage > 0
-            ? skillHitReactor * (1 + (firstBatch && index === 0 ? firthoCoveredAllies : 0)) : 0
+            ? skillHitReactor : 0
           const totalReactorGain = reactorGain + catalystGain + talentGain + skillReactor
           if (totalReactorGain || ultGain) grantHitEnergy(step.slot, totalReactorGain, ultGain, current.stats.ultChargeEff)
           if (stunGain && !current.catalystMods.blockStunAndResonance) {
@@ -2128,7 +2209,7 @@ function simulateTimelinePass(
         const [damageId, reactorGain, ultGain, stunGain, resonanceByLevel, scales, pursuit] = packet
         const timing = { damageId, reactorGain, ultGain, stunGain, scales, tick: 0 }
         const effectAction = { ...hitAction, skillType: kind, directHitTimings: [timing], sourceIds: [String(damageId)] }
-        const level = getActionSkillLevelIndex(effectAction, build)
+        const level = getActionSkillLevelIndex(effectAction, build, replay?.effectiveSkillLevel)
         const hit = { scale: scales[level] ?? scales[0], pursuit, timing, resonance: resonanceByLevel[level] ?? resonanceByLevel[0] }
         return { hit, effectAction }
       }
@@ -2204,7 +2285,7 @@ function simulateTimelinePass(
       settleDirectHitsThrough(startTick, visualStart)
     }
 
-    if (!stepWarnings.length && action.id === '1003_10032011_SelfSkill') {
+    if (!stepWarnings.length && firthoHeldSkill) {
       scheduleFirthoVitality(action, event, build, computed, skillLevelIndex)
     }
 
@@ -2261,10 +2342,10 @@ function simulateTimelinePass(
 
   const stunnedByTick = new Map<number, boolean>()
   const isStunnedAtResonanceHit = (tick: number, visualTick?: number) => {
-    if (visualTick !== undefined) return getHudStateAtTick({ snapshots }, tick, visualTick)?.enemyStunned ?? false
+    if (visualTick !== undefined) return stunAt(stunSamples, tick, visualTick)
     const cached = stunnedByTick.get(tick)
     if (cached !== undefined) return cached
-    const isStunned = getHudStateAtTick({ snapshots }, tick)?.enemyStunned ?? false
+    const isStunned = stunAt(stunSamples, tick)
     stunnedByTick.set(tick, isStunned)
     return isStunned
   }
@@ -2376,14 +2457,25 @@ function staminaAfterRecovery(stamina: number, fromTick: number, toTick: number,
   return Math.min(TEAM_STAMINA_MAX, stamina + elapsed * TEAM_STAMINA_REGEN_PER_SEC)
 }
 
-export function getHudStateAtTick(result: Pick<TimelineResult, 'snapshots' | 'timeStopIntervals'>, tick: number, visualTick?: number): CursorHudState | null {
-  if (!result.snapshots.length) return null
-  let best = result.snapshots[0]
-  for (const snap of result.snapshots) {
+type StunSample = Pick<CursorHudState, 'tick' | 'visualTick' | 'enemyStunStartTick' | 'enemyStunEndTick'>
+function atCursor<T extends StunSample>(samples: T[], tick: number, visualTick?: number) {
+  let best = samples[0]
+  for (const snap of samples) {
     if (snap.tick > tick) break
     if (snap.tick === tick && visualTick !== undefined && snap.visualTick !== undefined && snap.visualTick > visualTick) break
     best = snap
   }
+  return best
+}
+function stunAt(samples: StunSample[], tick: number, visualTick?: number) {
+  const best = atCursor(samples, tick, visualTick)
+  if (!best) return false
+  const t = Math.max(best.tick, tick)
+  return t >= best.enemyStunStartTick && t < best.enemyStunEndTick
+}
+export function getHudStateAtTick(result: Pick<TimelineResult, 'snapshots' | 'timeStopIntervals'>, tick: number, visualTick?: number): CursorHudState | null {
+  const best = atCursor(result.snapshots, tick, visualTick)
+  if (!best) return null
   const cursorTick = Math.max(best.tick, tick)
   const elapsed = (cursorTick - best.tick) / 10
   const isStunned = cursorTick >= best.enemyStunStartTick && cursorTick < best.enemyStunEndTick
@@ -2420,7 +2512,12 @@ export interface InsertableActionItem {
   isComboFollowUp: boolean
   comboPredecessorId?: string
   resumesCombo?: boolean
+  continuationReadyTick?: number
   reason?: string
+}
+
+function startOfContinuation(event: TimelineEventResult, next: ActionDef, config: FormulaConfig) {
+  return (event.visualStartTick ?? event.startTick) + getContinuationReadyTicks(ACTION_MAP.get(event.actionId), next, config)
 }
 
 function isUltimateStartingAt(step: RotationStep, tick: number) {
@@ -2441,13 +2538,14 @@ export function getAllowedForegroundActionsAtTick(
   cursorTick: number,
 ): InsertableActionItem[] {
   const priorSteps = steps.filter((step) => step.startTick < cursorTick ||
+    (step.startTick === cursorTick && step.actionId === SWITCH_CHARACTER_ACTION_ID) ||
     (isUltimateStartingAt(step, cursorTick) &&
       getEffectiveDurationTicks(ACTION_MAP.get(step.actionId)!, formulaConfig, step.durationTicksOverride) === 0))
   const last = priorSteps.at(-1)
   const prefix = last?.actionId === ALF_SLIDE && last.slot !== slot
     ? resolveActionTiming([...priorSteps, { id: '', slot, actionId: '', startTick: cursorTick }]).slice(0, -1)
     : priorSteps
-  const sim = simulateTimeline(team, prefix, enemy, formulaConfig)
+  const sim = simulateTimeline(team, prefix, enemy, formulaConfig, cursorTick)
   return getAllowedForegroundActionsFromTimeline(team, sim, enemy, formulaConfig, slot,
     calculationTickFromVisual(cursorTick, sim.timeStopIntervals), cursorTick)
 }
@@ -2505,6 +2603,9 @@ export function getAllowedForegroundActionsFromTimeline(
       : lastEvent.startTick + chargeLock
     : 0
   const displayTick = lastEvent?.visualStartTick === undefined ? undefined : inputTick
+  const returningToRunningAction = hud && hud.activeSlot !== slot && isActionStillRunning(personal, cursorTick, displayTick)
+  const foregroundCast = lastEvent?.actionId === SWITCH_CHARACTER_ACTION_ID
+    ? lastValidActionForSlot(sim.events, lastEvent.slot, cursorTick, inputTick) : lastEvent
   const mask = displayTick === undefined ? undefined : sim.timeStopIntervals?.find(({ stepId }) => stepId === personal?.stepId)
   const personalCardEnd = personal ? Math.max(
     displayTick === undefined ? personal.endTick : personal.visualEndTick ?? personal.endTick,
@@ -2537,6 +2638,7 @@ export function getAllowedForegroundActionsFromTimeline(
   )
 
   const validTeamCount = team.filter((m) => m.characterId).length
+  const mustReturnMorgane = hud?.activeSlot !== slot && hud?.morganeFlowerSlots?.includes(slot)
   const mustEnterWithChain = hud && requiresChainSkillOnSwitch(hud.activeSlot, slot, hud.slotReactor[hud.activeSlot])
   const canAutoFinishAshley = charId === '1501' && getPendingAshleyFinisherTick(sim.events, slot) === cursorTick
   const skillIdToName = new Map<string, string>()
@@ -2559,7 +2661,10 @@ export function getAllowedForegroundActionsFromTimeline(
     if (cursorTick < chargeEnd) {
       return { action, durationTicks, allowed: false, isComboFollowUp, reason: '前一动作仍在蓄力' }
     }
-    if (overlapsSameSkill(isPersistentChannel(action) ? latestChannel : lastEvent, action, slot, cursorTick, displayTick)) {
+    if (returningToRunningAction && action.skillType === 'ChainSkill' && action.id !== ALF_MORGANE_ENTRY) {
+      return { action, durationTicks, allowed: false, isComboFollowUp, reason: SWITCH_TARGET_ALREADY_ACTING }
+    }
+    if (overlapsSameSkill(isPersistentChannel(action) ? latestChannel : foregroundCast, action, slot, cursorTick, displayTick)) {
       return { action, durationTicks, allowed: false, isComboFollowUp, reason: REPEATED_ACTION_OVERLAP }
     }
     const releasesPrior = lastEvent?.slot === slot && action.followUpWindows &&
@@ -2568,7 +2673,11 @@ export function getAllowedForegroundActionsFromTimeline(
       return { action, durationTicks, allowed: false, isComboFollowUp,
         reason: followUpInputWarning(action, lastEvent, personal, slot, inputTick, allowComboResumes) ?? SAME_SLOT_OVERLAP }
     }
-    if (!releasesPrior && overlapsForeground(lastEvent, slot, cursorTick, displayTick)) {
+    const continuationReadyTick = personal ? startOfContinuation(personal, action, formulaConfig) : 0
+    if ((displayTick ?? cursorTick) < continuationReadyTick) {
+      return { action, durationTicks, allowed: false, isComboFollowUp, continuationReadyTick, reason: '前一动作的续招输入尚未解锁' }
+    }
+    if (!releasesPrior && overlapsForeground(foregroundCast, slot, cursorTick, displayTick)) {
       return { action, durationTicks, allowed: false, isComboFollowUp,
         reason: action.skillType === 'Execution' ? EXECUTION_OVERLAP : FOREGROUND_OVERLAP }
     }
@@ -2580,6 +2689,13 @@ export function getAllowedForegroundActionsFromTimeline(
       return { action, durationTicks, allowed: false, isComboFollowUp, reason: '须在阿芙已在前台且能及时切给队友时使用' }
     }
 
+    if (action.id === MORGANE_RETURN) {
+      return { action, durationTicks, allowed: !!mustReturnMorgane, isComboFollowUp,
+        ...(mustReturnMorgane ? {} : { reason: MORGANE_RETURN_REQUIRED }) }
+    }
+    if (mustReturnMorgane) {
+      return { action, durationTicks, allowed: false, isComboFollowUp, reason: MORGANE_SWITCH_REQUIRES_RETURN }
+    }
     if (mustEnterWithChain && action.skillType !== 'ChainSkill') {
       return { action, durationTicks, allowed: false, isComboFollowUp, reason: SWITCH_REQUIRES_CHAIN }
     }
@@ -2602,7 +2718,7 @@ export function getAllowedForegroundActionsFromTimeline(
     }
 
     const previous = action.skillType === 'BasicAttack' ? precedingBasic : precedingInput
-    isComboFollowUp = allowed && continuesCombo(action, previous, cursorTick, inputTick)
+    isComboFollowUp = allowed && continuesCombo(action, previous, cursorTick, inputTick, formulaConfig)
     if (allowed && !isComboFollowUp && !action.isComboStarter &&
         (action.requiredPrevSkillIds.length || action.requiredPrevActionIds?.length)) {
       allowed = false
@@ -2620,8 +2736,13 @@ export function getAllowedForegroundActionsFromTimeline(
     }
     // 2. Resource / Cooldown / State gating
     if (allowed && action.skillType === 'ChainSkill') {
-      const reactor = hud?.slotReactor[hud.activeSlot] ?? 0
-      if (validTeamCount > 1 && hud?.activeSlot === slot) {
+      const autoEntry = action.id === ALF_MORGANE_ENTRY
+      const payer = autoEntry ? morganeEntryPayer(lastEvent, slot, hud?.activeSlot, inputTick, displayTick !== undefined) : hud?.activeSlot
+      const reactor = payer === undefined ? 0 : hud?.slotReactor[payer] ?? 0
+      if (autoEntry && payer === undefined) {
+        allowed = false
+        reason = MORGANE_ENTRY_REQUIRED
+      } else if (!autoEntry && validTeamCount > 1 && hud?.activeSlot === slot) {
         allowed = false
         reason = '该角色当前已在前台，需切人触发奇袭技'
       } else if (reactor < action.reactorCost) {
@@ -2753,7 +2874,8 @@ export function prepareInsertionTick(
 ): number {
   const nextAction = actionId ? ACTION_MAP.get(actionId) : undefined
   let tick = Math.max(0, Math.round(targetTick))
-  const existingActionAtTick = (step: RotationStep) => (isUltimateStartingAt(step, tick) &&
+  const existingActionAtTick = (step: RotationStep) =>
+    (step.actionId === SWITCH_CHARACTER_ACTION_ID && step.startTick === tick) || (isUltimateStartingAt(step, tick) &&
     nextAction?.skillType !== 'Ultimate') || (step.timeBasis === 'battle' && step.startTick === tick &&
     ACTION_MAP.get(step.actionId)?.skillType === 'Execution')
   const preparePrefix = (sorted: RotationStep[]) => {
@@ -2788,17 +2910,24 @@ export function prepareInsertionTick(
   for (let pass = 0; pass < sorted.length + 1; pass++) {
     let pushed = false
     let previous: RotationStep | undefined
+    let personal: RotationStep | undefined
     for (const s of sorted) {
       const act = ACTION_MAP.get(s.actionId)
       const dur = act ? getStepDurationTicks(act, formulaConfig, s) : 10
       const start = Math.max(0, Math.round(s.startTick))
       if (start < tick) previous = s
+      if (s.slot === slot && (start < tick || existingActionAtTick(s))) personal = s
       const end = start + (s.slot === slot && dur > 0 ? Math.max(dur, getActionCardTicks(act, formulaConfig, s))
         : getForegroundLockTicks(act, dur))
       if ((start < tick || existingActionAtTick(s)) && tick < end) {
         tick = end
         pushed = true
       }
+    }
+    const ready = getContinuationReadyAt(personal, nextAction, formulaConfig)
+    if (ready > tick) {
+      tick = ready
+      pushed = true
     }
     const action = previous && ACTION_MAP.get(previous.actionId)
     if (previous && previous.slot !== slot) {
@@ -2851,12 +2980,15 @@ export function normalizeRotationSteps(
     if (visual) {
       const layout = buildVisualTimeline([], formulaConfig, initialSlot)
       for (const step of ordered) {
-        step.startTick = getEarliestVisualStart(layout, step.slot, step.startTick, true, ACTION_MAP.get(step.actionId))
+        if (step.actionId !== SWITCH_CHARACTER_ACTION_ID) {
+          step.startTick = getEarliestVisualStart(layout, step.slot, step.startTick, true, ACTION_MAP.get(step.actionId))
+        }
         appendVisualStep(layout, step, formulaConfig)
       }
       return
     }
     const slotBlockingEnd = new Map<number, number>()
+    const lastBySlot = new Map<number, RotationStep>()
     const foregroundLocks: number[] = []
     let previous: RotationStep | undefined
     let prevDuration = 0
@@ -2867,7 +2999,8 @@ export function normalizeRotationSteps(
       const dur = act ? getStepDurationTicks(act, formulaConfig, step) : 10
       let start = Math.max(0, step.startTick)
 
-      start = Math.max(start, slotBlockingEnd.get(step.slot) ?? 0)
+      start = Math.max(start, slotBlockingEnd.get(step.slot) ?? 0,
+        getContinuationReadyAt(lastBySlot.get(step.slot), act, formulaConfig))
 
       // 2. Atomic Ultimate / Execution foreground lock push-out
       let lockPush = Math.max(0, ...foregroundLocks.filter((endT) => start < endT))
@@ -2889,6 +3022,7 @@ export function normalizeRotationSteps(
       step.startTick = start
       switchReady = nextSwitchReadyTick(switchReady, start, switched, act)
       slotBlockingEnd.set(step.slot, start + Math.max(dur, getActionCardTicks(act, formulaConfig, step)))
+      lastBySlot.set(step.slot, step)
       previous = step
       prevDuration = dur
       const lockTicks = getForegroundLockTicks(act, dur)

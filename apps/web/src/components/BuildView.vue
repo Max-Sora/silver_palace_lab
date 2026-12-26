@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { decimal, resultDps } from '../storage/gearDisplay'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   CATALYSTS,
@@ -15,10 +16,12 @@ import {
   GEAR_LEVELS,
   GEAR_PIECES,
   GEAR_RARITIES,
+  GEAR_REFINEMENT_LEVELS,
   GEAR_SLOTS,
   equipGear,
   formatGearAttribute,
   getEquippedGear,
+  getGearRefinement,
   getRevelationDisplayName,
   getMotiveBaseStats,
   getMotiveSubstats,
@@ -29,14 +32,14 @@ import {
   getBaseSkillLevel,
   getSkillLevelCap,
   getTalentNodes,
-  refineGear,
+  SUIT_MAP,
   SUITS,
   computeMemberCatalystPower,
   computeTeamCatalystPower,
   getTeamCatalystPowerLimit,
   pickBestMotiveForProfession,
 } from '@sp-lab/engine'
-import type { CatalystDef, GearSlot, RevelationResearch } from '@sp-lab/engine'
+import type { CatalystDef, GearPiece, GearSlot, RevelationResearch, TeamMemberBuild } from '@sp-lab/engine'
 import { useLabStore } from '../composables/useLabStore'
 import AssetPicker, { type AssetPickerOption } from './AssetPicker.vue'
 import { publicTeamsEnabled } from '../composables/workspaceNavigation'
@@ -380,6 +383,15 @@ function changeMotive(id: string | null) {
 }
 
 const currentGear = computed(() => currentMember.value ? getEquippedGear(currentMember.value) : [])
+const gearSlots = computed(() => GEAR_SLOTS.map((slot) => {
+  const piece = currentGear.value.find((item) => item.slot === slot)
+  return {
+    slot,
+    piece,
+    refinement: getGearRefinement(currentMember.value?.gearRefinements?.[slot]),
+    attributes: piece ? [...piece.main, ...piece.sub].map(formatGearAttribute) : [],
+  }
+}))
 const currentSuitId = computed(() => currentComputed.value?.activeSuitId ?? null)
 const currentSuitEffect = computed(() => currentSuitId.value
   ? suitPickerOptions.value.find(({ value }) => value === currentSuitId.value)?.sublabel
@@ -403,47 +415,89 @@ const currentSuitTotals = computed(() => {
 const showIndividualGear = computed(() =>
   !currentSuitId.value && (currentMember.value?.gearIds !== undefined || currentGear.value.length > 0),
 )
-function sharedGearValue(key: 'level' | 'rarity', fallback: number): number {
-  const [first, ...rest] = currentGear.value
-  return first ? rest.every((piece) => piece[key] === first[key]) ? first[key] : 0 : fallback
-}
-const currentGearLevel = computed(() => sharedGearValue('level', GEAR_LEVELS[0]))
-const currentGearRarity = computed(() => sharedGearValue('rarity', 5))
-const gearOptions = computed(() => new Map(GEAR_SLOTS.map((slot) => [slot, [
-  { value: null, label: '未装备' },
-  ...GEAR_PIECES.filter((item) => item.slot === slot)
-    .sort((a, b) => b.level - a.level || b.rarity - a.rarity)
-    .map((item) => ({
-      value: item.id,
-      label: item.name,
-      sublabel: `Lv.${item.level} · ${item.rarity}★`,
-      meta: [...item.main, ...item.sub].map((attribute) => formatGearAttribute(attribute).label).join(' / '),
-    })),
-]])))
+type GearTier = { level: number; rarity: number }
+const defaultGearTier = { level: GEAR_LEVELS[0], rarity: GEAR_RARITIES[0] }
+const emptyGearTiers = ref<Record<string, GearTier>>({})
+const emptyGearTier = computed(() => emptyGearTiers.value[currentMember.value?.characterId ?? ''] ?? defaultGearTier)
 
-function applyGearSuit(id: string | null, level = currentGearLevel.value || GEAR_LEVELS[0], rarity = currentGearRarity.value || 5) {
+function sharedGearValue(key: keyof GearTier): number {
+  const [first, ...rest] = currentGear.value
+  if (!first) return emptyGearTier.value[key]
+  return rest.every((piece) => piece[key] === first[key]) ? first[key] : 0
+}
+const currentGearLevel = computed(() => sharedGearValue('level'))
+const currentGearRarity = computed(() => sharedGearValue('rarity'))
+const gearOptions = computed(() => new Map(GEAR_SLOTS.map((slot) => {
+  const equipped = currentGear.value.find((item) => item.slot === slot)
+  const level = currentGearLevel.value || equipped?.level || emptyGearTier.value.level
+  const rarity = currentGearRarity.value || equipped?.rarity || emptyGearTier.value.rarity
+  const options: AssetPickerOption[] = [{ value: null, label: '未装备' }]
+  for (const item of GEAR_PIECES) {
+    if (item.slot !== slot || item.level !== level || item.rarity !== rarity) continue
+    const suit = SUIT_MAP.get(item.suitId)
+    options.push({
+      value: item.id,
+      label: suit ? `${item.name}（${suit.name}）` : item.name,
+      selectedLabel: item.name,
+      meta: [...item.main, ...item.sub].map((attribute) => formatGearAttribute(attribute).label).join(' / '),
+    })
+  }
+  return [slot, options] as const
+})))
+
+function equipGearInSlots(member: TeamMemberBuild, pieces: readonly GearPiece[]) {
+  const refinements = member.gearRefinements
+  equipGear(member, pieces)
+  member.gearRefinements = refinements
+}
+
+function applyGearSuit(id: string | null) {
   const member = currentMember.value
   if (!member) return
+  const level = currentGearLevel.value || emptyGearTier.value.level
+  const rarity = currentGearRarity.value || emptyGearTier.value.rarity
   if (!id && !currentSuitId.value) {
-    if (!member.gearIds) equipGear(member, currentGear.value)
+    if (!member.gearIds) equipGearInSlots(member, currentGear.value)
     return
   }
-  equipGear(member, getStandardSuitGear(id, 4, rarity, level).map((piece) =>
-    refineGear(piece, currentGear.value.find(({ id }) => id === piece.id)?.refinement),
-  ))
+  if (!id && member.characterId) emptyGearTiers.value[member.characterId] = { level, rarity }
+  equipGearInSlots(member, getStandardSuitGear(id, 4, rarity, level))
+}
+
+function changeGearTier(key: keyof GearTier, value: number) {
+  const member = currentMember.value
+  if (!member?.characterId) return
+  const level = currentGearLevel.value || emptyGearTier.value.level
+  const rarity = currentGearRarity.value || emptyGearTier.value.rarity
+  emptyGearTiers.value[member.characterId] = { level, rarity, [key]: value }
+  if (!currentGear.value.length) return
+  equipGearInSlots(member, currentGear.value.map((piece) => {
+    const tier = { level: piece.level, rarity: piece.rarity, [key]: value }
+    const variant = getStandardSuitGear(piece.suitId, 4, tier.rarity, tier.level).find(({ slot }) => slot === piece.slot)
+    return variant ?? piece
+  }))
 }
 
 function selectGearPiece(slot: GearSlot, id: string | null) {
-  if (!currentMember.value) return
+  const member = currentMember.value
+  if (!member) return
   const preserved = currentGear.value.filter((item) => item.slot !== slot)
   const piece = id ? GEAR_MAP.get(id) : undefined
-  equipGear(currentMember.value, piece?.slot === slot ? [...preserved, piece] : preserved)
+  if (!piece && !preserved.length && currentGear.value[0] && member.characterId) {
+    const { level, rarity } = currentGear.value[0]
+    emptyGearTiers.value[member.characterId] = { level, rarity }
+  }
+  equipGearInSlots(member, piece?.slot === slot ? [...preserved, piece] : preserved)
 }
 
 function setGearRefinement(slot: GearSlot, level: number) {
   const member = currentMember.value
   if (!member) return
-  equipGear(member, currentGear.value.map((piece) => piece.slot === slot ? refineGear(piece, level) : piece))
+  const refinements = { ...member.gearRefinements }
+  const refinement = getGearRefinement(level)
+  if (refinement > 0) refinements[slot] = refinement
+  else delete refinements[slot]
+  member.gearRefinements = Object.keys(refinements).length ? refinements : undefined
 }
 
 const comparisonBaseline = computed(() => store.baselineSnapshot.value?.statistics)
@@ -486,7 +540,7 @@ async function optimizeCatalysts() {
   try {
     const result = await store.runCatalystOptimizer()
     catalystOptimizerStatus.value = result
-      ? `已完成装配 · 功率 ${result.power} · ${Math.round(result.dps).toLocaleString()} DPS`
+      ? `已完成装配 · 功率 ${result.power} · ${decimal(resultDps(store.timelineResult.value))} DPS`
       : '计算期间方案有改动，请重新装配。'
   } catch {
     catalystOptimizerStatus.value = '装配计算失败，请重试。'
@@ -692,8 +746,8 @@ function clearAllTeamCatalysts() {
             <strong>Lv.{{ store.enemy.value.level }} / {{ store.enemy.value.def }}</strong>
           </div>
           <div class="stat-tile">
-            <span>敌人生命值</span>
-            <strong>{{ store.enemy.value.maxHp ? store.enemy.value.maxHp.toLocaleString() : '无限血（木桩）' }}</strong>
+            <span>{{ store.enemy.value.targetCount === 2 ? '单体生命值 × 目标数' : '敌人生命值' }}</span>
+            <strong>{{ store.enemy.value.maxHp ? store.enemy.value.maxHp.toLocaleString() : '无限血（木桩）' }}{{ store.enemy.value.targetCount === 2 ? ' × 2' : '' }}</strong>
           </div>
           <div class="stat-tile">
             <span>晕眩上限 / 时长</span>
@@ -1040,7 +1094,7 @@ function clearAllTeamCatalysts() {
           </div>
 
           <div class="revelation-box">
-            <div class="gear-set-row" :class="{ 'gear-set-row--suit': currentSuitId }">
+            <div class="gear-set-row" :class="{ 'gear-set-row--with-tier': currentSuitId || showIndividualGear }">
               <div>
                 <span class="field-label">行装四件套</span>
                 <AssetPicker
@@ -1054,18 +1108,18 @@ function clearAllTeamCatalysts() {
                   @update:model-value="applyGearSuit"
                 />
               </div>
-              <label v-if="currentSuitId">
-                <span class="field-label">整套装等</span>
+              <label v-if="currentSuitId || showIndividualGear">
+                <span class="field-label">{{ currentSuitId ? '整套装等' : '行装装等' }}</span>
                 <select class="field-select" :value="currentGearLevel"
-                  @change="applyGearSuit(currentSuitId, Number(($event.target as HTMLSelectElement).value))">
+                  @change="changeGearTier('level', Number(($event.target as HTMLSelectElement).value))">
                   <option v-if="!currentGearLevel" :value="0" disabled>混搭</option>
                   <option v-for="level in GEAR_LEVELS" :key="level" :value="level">Lv.{{ level }}</option>
                 </select>
               </label>
-              <label v-if="currentSuitId">
-                <span class="field-label">整套品质</span>
+              <label v-if="currentSuitId || showIndividualGear">
+                <span class="field-label">{{ currentSuitId ? '整套品质' : '行装品质' }}</span>
                 <select class="field-select" :value="currentGearRarity"
-                  @change="applyGearSuit(currentSuitId, currentGearLevel || GEAR_LEVELS[0], Number(($event.target as HTMLSelectElement).value))">
+                  @change="changeGearTier('rarity', Number(($event.target as HTMLSelectElement).value))">
                   <option v-if="!currentGearRarity" :value="0" disabled>混搭</option>
                   <option v-for="rarity in GEAR_RARITIES" :key="rarity" :value="rarity">{{ rarity }} 星</option>
                 </select>
@@ -1087,26 +1141,27 @@ function clearAllTeamCatalysts() {
                 {{ stat.label }} <strong>{{ stat.valueText }}</strong>
               </span>
             </div>
-            <div v-if="currentGear.length" class="gear-piece-grid">
-              <label v-for="item in currentGear" :key="item.slot" class="gear-piece">
-                <span class="field-label">{{ item.slot }}精炼</span>
-                <select class="field-select" :value="item.refinement"
-                  @change="setGearRefinement(item.slot, Number(($event.target as HTMLSelectElement).value))">
-                  <option v-for="level in [0, 1, 2, 3, 4, 5]" :key="level" :value="level">Lv.{{ level }}</option>
-                </select>
-              </label>
-            </div>
-            <div v-if="showIndividualGear" class="gear-piece-grid">
-              <div v-for="slot in GEAR_SLOTS" :key="slot" class="gear-piece">
-                <span class="field-label">{{ slot }}</span>
-                <AssetPicker
-                  :model-value="currentGear.find((item) => item.slot === slot)?.id ?? null"
-                  :options="gearOptions.get(slot) ?? []"
-                  placeholder="选择具体行装"
-                  @update:model-value="selectGearPiece(slot, $event)"
-                />
-                <div v-for="item in currentGear.filter((piece) => piece.slot === slot)" :key="item.id" class="gear-attributes">
-                  <span v-for="stat in [...item.main, ...item.sub].map(formatGearAttribute)" :key="stat.label">
+            <div class="gear-piece-grid">
+              <div v-for="{ slot, piece, refinement, attributes } in gearSlots" :key="slot" class="gear-piece">
+                <template v-if="showIndividualGear">
+                  <span class="field-label">{{ slot }}</span>
+                  <AssetPicker
+                    :model-value="piece?.id ?? null"
+                    :options="gearOptions.get(slot) ?? []"
+                    placeholder="选择具体行装"
+                    hide-empty-icon
+                    @update:model-value="selectGearPiece(slot, $event)"
+                  />
+                </template>
+                <label class="gear-refinement">
+                  <span class="field-label">{{ showIndividualGear ? '精炼' : `${slot}精炼` }}</span>
+                  <select class="field-select" :aria-label="`${slot}精炼`" :value="refinement"
+                    @change="setGearRefinement(slot, Number(($event.target as HTMLSelectElement).value))">
+                    <option v-for="level in GEAR_REFINEMENT_LEVELS" :key="level" :value="level">Lv.{{ level }}</option>
+                  </select>
+                </label>
+                <div v-if="showIndividualGear && attributes.length" class="gear-attributes">
+                  <span v-for="stat in attributes" :key="stat.label">
                     {{ stat.label }} {{ stat.valueText }}
                   </span>
                 </div>
@@ -1255,8 +1310,8 @@ function clearAllTeamCatalysts() {
         </div>
         <div class="stat-grid">
           <div class="stat-tile">
-            <span>期望 DPS</span>
-            <strong style="color: var(--accent)"><ComparisonValue :value="store.timelineResult.value.dps" :baseline="comparisonBaseline?.dps" /></strong>
+            <span>{{ store.enemy.value.targetCount === 2 ? '双目标合计 DPS' : '期望 DPS' }}</span>
+            <strong style="color: var(--accent)"><ComparisonValue :value="resultDps(store.timelineResult.value)" :digits="2" :baseline="comparisonBaseline?.duration ? comparisonBaseline.damage / comparisonBaseline.duration : undefined" /></strong>
           </div>
           <div class="stat-tile">
             <span>总伤害（{{ store.timelineResult.value.totalSeconds }}s）</span>
@@ -1831,7 +1886,7 @@ function clearAllTeamCatalysts() {
   gap: 8px;
   align-items: end;
 }
-.gear-set-row--suit {
+.gear-set-row--with-tier {
   grid-template-columns: minmax(140px, 1fr) repeat(2, minmax(78px, auto));
 }
 .gear-set-totals {
@@ -1850,6 +1905,8 @@ function clearAllTeamCatalysts() {
 .gear-piece {
   min-width: 0;
 }
+.gear-refinement { display: block; }
+.gear-refinement:not(:first-child) { margin-top: 6px; }
 .gear-attributes {
   display: flex;
   flex-wrap: wrap;

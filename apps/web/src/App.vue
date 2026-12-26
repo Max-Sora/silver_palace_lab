@@ -118,10 +118,10 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="app-shell">
+  <div class="app-shell" :class="{'player-space':activePage==='timeline'||activePage==='build'}">
     <header class="topbar">
       <div class="brand" role="button" tabindex="0" @click="home" @keydown.enter="home" style="cursor:pointer">
-        <span>白银之城排轴实验室</span>
+        <span class="brand-name">白银之城<wbr>排轴实验室</span>
         <span class="brand-badge">
           {{ meta.gameVersion }} · <time :datetime="updateDate" title="网站更新日期（北京时间）">{{ updateDate }}</time>
         </span>
@@ -186,5 +186,30 @@ onUnmounted(() => {
 @media (max-width: 540px) {
   .topbar .brand { flex-wrap: wrap; gap: 3px; white-space: normal; font-size: 13px; }
   .brand-badge time { white-space: nowrap; }
+}
+@media(max-width:1380px) {
+ .topbar{gap:8px}
+ .brand-badge{display:none}
+ .nav-tab{padding-inline:10px}
+}
+@media(max-width:1120px) {
+ .main-container{padding:10px 12px 24px}
+ .nav-tab,.topbar-actions button{min-height:44px;font-size:.875rem}
+ .brand-badge{display:none}
+}
+@media(max-width:720px) {
+ .main-container{padding-inline:8px;padding-bottom:max(24px,env(safe-area-inset-bottom))}
+ .topbar{padding:4px 8px;gap:1px}
+ .topbar-actions{gap:4px}
+ .topbar-actions button{padding:4px 6px}
+ .nav-tabs{scrollbar-width:none}
+ .brand{font-size:.875rem!important;line-height:1.3}
+ .brand-name{word-break:keep-all;overflow-wrap:anywhere}
+}
+.player-space .topbar{position:static}
+.player-space .main-container{padding-top:0}
+@media(max-width:1040px){
+ .player-space .topbar{position:static}
+ .player-space .main-container{padding-top:0}
 }
 </style>

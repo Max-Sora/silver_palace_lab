@@ -1,4 +1,4 @@
-import { ACTION_MAP, ACTIONS_BY_CHAR, CHARACTER_MAP } from './catalog'
+import { ACTION_MAP, SWITCH_CHARACTER_ACTION_ID, ACTIONS_BY_CHAR, CHARACTER_MAP } from './catalog'
 import { canScheduleCatalogAction, getCharacterCatalogComboGuides } from './characterCombos'
 import { checkOpeningResources, checkReviewTeam } from './rotationReview'
 import { configForRotation, replayRotation } from './rotationModes'
@@ -154,7 +154,7 @@ export function searchBattleWindow(q: WindowRequest): WindowSearchReport {
           (s.detachAtRelease !== undefined && typeof s.detachAtRelease !== 'boolean') ||
           (s.detachAtRelease && (!ACTION_MAP.has(s.actionId) || getDetachPointTicks(ACTION_MAP.get(s.actionId)!, config, s) == null)) ||
           !Number.isInteger(s.startTick) || s.startTick < (steps[i - 1]?.startTick ?? 0) ||
-          ACTION_MAP.get(s.actionId)?.characterId !== team[s.slot]?.characterId || !ACTION_MAP.has(s.actionId))) {
+          (s.actionId !== SWITCH_CHARACTER_ACTION_ID && ACTION_MAP.get(s.actionId)?.characterId !== team[s.slot]?.characterId) || !ACTION_MAP.has(s.actionId))) {
       issue = '角色、动作或时间精度无法表示'
       return
     }

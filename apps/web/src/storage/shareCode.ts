@@ -1,4 +1,4 @@
-import { ACTION_MAP, CHARACTER_MAP, ENEMY_MAP, alignCoaxialSwitches, computeTeamInvestmentCost, replayRotation, reviewRotation, visualEndTickForBattleDuration } from '@sp-lab/engine'
+import { ACTION_MAP, CHARACTER_MAP, ENEMY_MAP, alignCoaxialSwitches, computeTeamInvestmentCost, replayRotation, reviewRotation } from '@sp-lab/engine'
 import type { FormulaConfig } from '@sp-lab/engine'
 import type { PlazaRotationItem } from './plazaAdapter'
 import { shareKeyFromLocation, shortSharesEnabled, structuredToySharing, toyShareLink, toyShortSharesEnabled } from './shareLocation'
@@ -174,19 +174,28 @@ export async function decodeRotationShare(input: string, config: FormulaConfig):
   return decodeShareCode(result.code, config)
 }
 
+/** A legacy share that can still be edited, but has no publishable result on this clock. */
+export class ShareReplayError extends Error {
+  constructor(message:string, readonly draft:Snapshot){super(message)}
+}
 export function replaySnapshot(snapshot: Snapshot, config: FormulaConfig): PlazaRotationItem {
   validate(snapshot)
-  const { title, description, authorName, enemyId, team, rotationSettings, totalSeconds } = snapshot
+  const { title, description, authorName, enemyId, team, rotationSettings } = snapshot
   const enemy = ENEMY_MAP.get(enemyId)
   if (!enemy) throw new Error('当前版本没有该敌对目标。')
   const exact = rotationSettings && (rotationSettings.battleWindowTicks || snapshot.presetDriver && rotationSettings.mode === 'repeatable')
     ? reviewRotation({ ...snapshot, rotationSettings }, config) : undefined
   if (exact?.issue) throw new Error((exact.issue.step ? `第 ${exact.issue.step} 步 · ` : '') + exact.issue.message)
-  const { steps, delay } = exact ? { steps: snapshot.steps, delay: 0 }
+  const { steps } = exact ? { steps: snapshot.steps }
     : alignCoaxialSwitches(snapshot.steps, config, team.find(({ characterId }) => characterId)?.slot)
-  const endTick = visualEndTickForBattleDuration(steps, config, Math.round(totalSeconds * 10),
-    rotationSettings?.executionClock === true) + delay
-  const sim = exact?.timeline ?? replayRotation(team, steps, enemy, config, endTick, rotationSettings)
+  // Legacy callers can supply an obsolete display duration. Only an explicit battle window is a score denominator.
+  const sim = exact?.timeline ?? replayRotation(team, steps, enemy, config, 0, rotationSettings)
+  const first = sim.warnings[0]
+  if (first) {
+    const at = steps.findIndex(s => s.id === first.stepId)
+    const why = (at >= 0 ? '第 '+(at+1)+' 步 · ' : '')+(first.tick/10).toFixed(1)+' 秒 · '+first.message
+    throw new ShareReplayError(why+'。旧轴不可计分，原始输入可在编辑器复核。',snapshot)
+  }
   const { goldCost, maxConstellation } = computeTeamInvestmentCost(team)
   return {
     id: 'share_preview', presetDriver: snapshot.presetDriver, title, description, authorName, enemyId, enemyName: enemy.name, team, steps,

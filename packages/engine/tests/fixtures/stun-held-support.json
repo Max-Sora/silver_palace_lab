@@ -1,0 +1,138 @@
+{
+  "steps": [
+    {
+      "id": "search_1",
+      "slot": 1,
+      "actionId": "1003_10033001_Ultimate",
+      "startTick": 0,
+      "timeBasis": "display"
+    },
+    {
+      "id": "search_2",
+      "slot": 2,
+      "actionId": "1008_10083001_Ultimate",
+      "startTick": 0,
+      "timeBasis": "display"
+    },
+    {
+      "id": "search_3",
+      "slot": 0,
+      "actionId": "1505_15053001_Ultimate",
+      "startTick": 0,
+      "timeBasis": "display"
+    },
+    {
+      "id": "search_4",
+      "slot": 1,
+      "actionId": "1003_10032011_SelfSkill",
+      "startTick": 0,
+      "timeBasis": "display"
+    },
+    {
+      "id": "search_5",
+      "slot": 2,
+      "actionId": "1008_10084001_SelfSkill",
+      "startTick": 22,
+      "timeBasis": "display"
+    },
+    {
+      "id": "overlap_6",
+      "slot": 0,
+      "actionId": "1505_15051101_ChargeAttack",
+      "startTick": 27,
+      "timeBasis": "display"
+    },
+    {
+      "id": "search_6",
+      "slot": 2,
+      "actionId": "1008_10085001_Execution",
+      "startTick": 33,
+      "timeBasis": "display"
+    },
+    {
+      "id": "search_8",
+      "slot": 2,
+      "actionId": "1008_10084001_SelfSkill",
+      "startTick": 63,
+      "timeBasis": "display"
+    },
+    {
+      "id": "overlap_9",
+      "slot": 0,
+      "actionId": "1505_15052010_SelfSkill",
+      "startTick": 68,
+      "timeBasis": "display"
+    },
+    {
+      "id": "search_9",
+      "slot": 2,
+      "actionId": "1008_10082004_4_ChargeAttack",
+      "startTick": 74,
+      "timeBasis": "display"
+    },
+    {
+      "id": "overlap_11",
+      "slot": 1,
+      "actionId": "1003_10031011_BasicAttack",
+      "startTick": 98,
+      "timeBasis": "display"
+    },
+    {
+      "id": "search_11",
+      "slot": 0,
+      "actionId": "1505_15052010_SelfSkill",
+      "startTick": 106,
+      "timeBasis": "display"
+    },
+    {
+      "id": "search_13",
+      "slot": 1,
+      "actionId": "1003_10032010_SelfSkill",
+      "startTick": 111,
+      "timeBasis": "display"
+    },
+    {
+      "id": "search_14",
+      "slot": 2,
+      "actionId": "1008_10081011_BasicAttack",
+      "startTick": 119,
+      "timeBasis": "display"
+    },
+    {
+      "id": "search_15",
+      "slot": 2,
+      "actionId": "1008_10081021_BasicAttack",
+      "startTick": 124,
+      "timeBasis": "display"
+    },
+    {
+      "id": "search_16",
+      "slot": 2,
+      "actionId": "1008_10081031_BasicAttack",
+      "startTick": 133,
+      "timeBasis": "display"
+    },
+    {
+      "id": "search_17",
+      "slot": 2,
+      "actionId": "1008_10081041_BasicAttack",
+      "startTick": 143,
+      "timeBasis": "display"
+    },
+    {
+      "id": "search_18",
+      "slot": 1,
+      "actionId": "1003_10031011_BasicAttack",
+      "startTick": 145,
+      "timeBasis": "display"
+    },
+    {
+      "id": "search_19",
+      "slot": 1,
+      "actionId": "1003_10031021_BasicAttack",
+      "startTick": 152,
+      "timeBasis": "display"
+    }
+  ],
+  "length": 137
+}

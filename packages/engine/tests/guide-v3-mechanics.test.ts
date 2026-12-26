@@ -217,16 +217,16 @@ it.each([
 
 it('shortens the previous execution’s cooldown when another stun starts', () => {
   const target = { ...enemy, maxStun: 1, stunDurationSec: 1, executionCooldownSec: 15,
-    executionStunReductionSec: 12 }
+    executionStunReductionSec: 11 }
   const steps = [
     { id: 'first-stun', slot: 0, startTick: 0, actionId: firthoBasic.id },
     { id: 'first-execution', slot: 0, startTick: 10, actionId: '1003_exec_default' },
-    { id: 'second-stun', slot: 0, startTick: 35, actionId: firthoBasic.id },
-    { id: 'second-execution', slot: 0, startTick: 43, actionId: '1003_exec_default' },
+    { id: 'second-stun', slot: 0, startTick: 43, actionId: firthoBasic.id },
+    { id: 'second-execution', slot: 0, startTick: 51, actionId: '1003_exec_default' },
   ]
   const result = simulateTimeline([member(0, '1003')], steps, target, config, 65)
   expect(result.warnings).toEqual([])
-  expect(getHudStateAtTick(result, 39)).toMatchObject({ executionReadyTick: 40, enemyExecutionAvailable: false })
-  expect(getHudStateAtTick(result, 40)?.enemyExecutionAvailable).toBe(true)
-  expect(getHudStateAtTick(result, 43)?.executionReadyTick).toBe(193)
+  expect(getHudStateAtTick(result, 49)).toMatchObject({ executionReadyTick: 50, enemyExecutionAvailable: false })
+  expect(getHudStateAtTick(result, 50)?.enemyExecutionAvailable).toBe(true)
+  expect(getHudStateAtTick(result, 51)?.executionReadyTick).toBe(201)
 })

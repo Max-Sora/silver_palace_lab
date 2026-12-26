@@ -1,4 +1,4 @@
-import { ACTION_MAP } from './catalog'
+import { ACTION_MAP, SWITCH_CHARACTER_ACTION_ID } from './catalog'
 import { getForegroundReleaseTicks, isActionDurationEstimated } from './timelineTiming'
 import { rotationReviewScore } from './rotationReview'
 import type { RotationSettings, RotationStartResources, RotationStep, TimelineResult } from './types'
@@ -30,7 +30,7 @@ export function measureInputs(timeline: TimelineResult, initialSlot = 0) {
     }
     if (previous && (ev.visualStartTick ?? ev.startTick) - (previous.visualStartTick ?? previous.startTick) <= 1) sensitive++
     slot = ev.slot
-    casts[slot]++
+    if (action.id!==SWITCH_CHARACTER_ACTION_ID) casts[slot]++
     tick = ev.startTick
     if (isActionDurationEstimated(action) || action.switchTimingEstimated || action.hitTimingEstimated) estimated++
     if (ev.skillType === 'SelfSkill') skills++

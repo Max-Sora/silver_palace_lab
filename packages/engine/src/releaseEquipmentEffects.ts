@@ -1,5 +1,5 @@
 import { CHARACTER_MAP, REVELATION_MAP, isPerfectDodgeAction } from './catalog'
-import type { ComputedMemberStats } from './stats'
+import { thunderRage, type ComputedMemberStats } from './stats'
 import type { RuntimeBuff } from './timeline'
 import type { ActionDef, StatMap, TeamMemberBuild } from './types'
 
@@ -296,7 +296,7 @@ export function createReleaseEquipmentEffects(
       current({ build, tick }, 'miracle_fades') ? 0.24 : 0
     let extraGeneralDmgPct = 0
     if (affix === 9211) {
-      const raging = spellStats?.get(build.slot)?.activeSuitId === '2' && stats.ampRate >= 0.5
+      const raging = thunderRage(spellStats?.get(build.slot)?.activeSuitId, stats.ampRate)
       extraGeneralDmgPct = Math.min(0.12, stats.hp * (raging ? 1 : 1 - healthRatio) * 0.000012)
     }
     let extraElemDmgPct = 0

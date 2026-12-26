@@ -5,6 +5,7 @@ import { CHARACTER_MAP } from '@sp-lab/engine'
 import { useLabStore } from '../composables/useLabStore'
 import CopyShareCode from './CopyShareCode.vue'
 
+import {decimal} from '../storage/gearDisplay'
 import {backToTeams,desk} from '../composables/teamDesk'
 const store = useLabStore()
 const { trial, activePage, team, fixedInput, planTitle, planNote, timelineResult } = store
@@ -49,7 +50,7 @@ const opening = computed(() => {
       <span v-if="trial">{{ trial.source }}</span>
       <span v-if="share">{{ share.totalSeconds }} 秒 · {{ opening }}</span>
       <span v-if="timelineResult.warnings.length" class="warning">有 {{ timelineResult.warnings.length }} 处待修正</span>
-      <b v-else-if="trial || share">{{ timelineResult.dps.toLocaleString() }} DPS</b>
+      <b v-else-if="trial || share">{{ decimal(timelineResult.totalDamage/(fixedInput?.totalSeconds||timelineResult.totalSeconds||1)) }} DPS</b>
     </div>
     <div class="tools">
       <button v-if="store.jointUndo.value" type="button" class="btn btn-sm" @click="store.undo()">撤销试用</button>
@@ -69,8 +70,9 @@ const opening = computed(() => {
 <style scoped>
 .trial-bar, .context, .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .trial-bar { padding: 9px 12px; margin-bottom: 10px; background: var(--accent-soft); border-radius: 10px; justify-content: space-between; }
-.context { color: var(--text-secondary); font-size: 13px; gap: 12px; }
+.context { color: var(--text-secondary); font-size: .875rem; gap: 12px; }
 .context strong, .context b { color: var(--accent); }
+.tools :deep(button), .context button {min-height:44px;font-size:.9375rem}
 .warning { color: var(--danger); }
 @media (max-width: 620px) { .context { gap: 8px; } .tools { gap: 6px; } }
 </style>

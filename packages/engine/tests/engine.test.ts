@@ -1,7 +1,10 @@
+import {getComboActionDurationTicks} from '../src/index'
 import { describe, expect, it } from 'vitest'
 import { runSearch } from './searchWorker'
 import { compareTeamPlans, canRecommendRotation } from '../src/rotationSearch'
-import replayedBox from './fixtures/replayed-box.json'
+import heldSupport from './fixtures/stun-held-support.json'
+import legacyBox from './fixtures/replayed-box.json'
+import replayedBox from './fixtures/replayed-box-e040aa5.json'
 import warehouseUltimate from './fixtures/warehouse-ultimate-insertion.json'
 import {
   ACTION_MAP,
@@ -309,6 +312,17 @@ it('checks beyond two legal rounds when ammo is gradually depleted', () => {
     warnings: [expect.objectContaining({ stepId: 'shot', message: expect.stringContaining('子弹不足') })] } })
 })
 
+it('keeps the first rejected input of the legacy warehouse capture', () => {
+  const enemy = ENEMY_MAP.get('boss_cinderella_9001')!
+  const config = createDefaultFormulaConfig()
+  const steps = legacyBox.steps as RotationStep[]
+  const timeline = replayRotation(legacyBox.team as TeamMemberBuild[], steps, enemy, config,
+    visualEndTickForBattleDuration(steps, config, legacyBox.total), { mode: 'repeatable' })
+  expect(timeline.warnings[0]).toMatchObject({ tick: 28, stepId: 'search_6',
+    message: expect.stringContaining('续招输入尚未解锁') })
+  expect(timeline.rotationBalance?.sustainable).toBe(false)
+})
+
 it('uses the replayed warehouse rotation as the floor for further improvements', async () => {
   // Fixed warehouse capture from the default recovery test below. A single
   // owned character no longer qualifies for a repeatable warehouse team.
@@ -319,7 +333,8 @@ it('uses the replayed warehouse rotation as the floor for further improvements',
   const timeline = replayRotation(team, steps, enemy, formulaConfig,
     visualEndTickForBattleDuration(steps, formulaConfig, replayedBox.total), { mode: 'repeatable' })
   expect(timeline.warnings).toEqual([])
-  expect(timeline.dps).toBe(944)
+  expect(timeline.totalDamage).toBe(76464)
+  expect(timeline.dps).toBe(908)
   const candidate = { team, steps, timeline }
   const endTick = visualEndTickForBattleDuration(candidate.steps, formulaConfig, candidate.timeline.totalTicks)
   const request = { team: candidate.team, steps: candidate.steps, enemy, formulaConfig, endTick, objective: 'repeatable' } as const
@@ -372,18 +387,33 @@ it('reports the first-round shortfall when switching into a public chain skill w
   expect(result.rotationBalance).toMatchObject({ sustainable: false, repeatability: { rounds: 1, warnings: result.warnings } })
 })
 
-it('looks for a repeatable resource round on a pure-damage team, even if it can break the enemy', () => {
+// 8941688 changed a stage preset. Keep the historic regression and the current
+// treasury stats explicit: the higher armor changes damage and the chosen route.
+const originalExperiment = { ...getDefaultEnemy(), level: 75, def: 950, maxHp: 372402 }
+const experimentCases = [
+  { name: 'original', target: originalExperiment, killTick: 8, heldDps: 6795, bestFloor: 128512 },
+  { name: 'treasury', target: getDefaultEnemy(), killTick: 9, heldDps: 6426, bestFloor: 122124 },
+]
+
+it.each(experimentCases)('looks for a repeatable resource round on a pure-damage team, even if it can break the enemy ($name)', async ({target}) => {
   const team = ['1001', '1008', '1003'].map((id, slot) => createDefaultMemberBuild(slot, id))
-  const enemy = { ...getDefaultEnemy(), maxStun: 50, stunDurationSec: 105, initialFullUlt: false }
+  const enemy = { ...target, maxStun: 50, stunDurationSec: 105, initialFullUlt: false }
   const config = createDefaultFormulaConfig()
-  const [result] = searchTeamRotations(team, enemy, config, 'repeatable', true)
+  const [result] = await runSearch('search', [team, enemy, config, 'repeatable', true])
+  expect(new Set(result.timeline.events.map(e => e.slot))).toEqual(new Set([0, 1, 2]))
   expect(result.rotationSettings).toEqual({ mode: 'repeatable' })
   expect(result.stunCycleCompleted).toBeUndefined()
   expect(result.timeline.stunCount).toBeGreaterThan(0)
-  expect(result.timeline.totalSeconds).toBeLessThan(60)
+  // A resource cycle may close on the 60-second limit. It must not wait for the 105s stun to end.
+  expect(result.timeline.totalSeconds).toBeLessThan(enemy.stunDurationSec)
+  if (target.def === 950) expect(result.timeline.totalSeconds).toBeLessThan(60)
+  else {
+    expect(result.timeline.totalSeconds).toBeLessThanOrEqual(60)
+    expect(result.timeline.dps).toBeGreaterThanOrEqual(4992)
+  }
   expect(result.timeline.rotationBalance?.sustainable).toBe(true)
   expect(result.timeline.warnings).toEqual([])
-})
+}, 240_000)
 
 it('can prefer a later break when the fast opening cannot restore its resources', () => {
   const team = replayedBox.team as TeamMemberBuild[]
@@ -409,32 +439,48 @@ it('permits one legal execution in each distinct stun window of a resource round
   const team = ['1503', '1502', '1007'].map((id, slot) => createDefaultMemberBuild(slot, id))
   const enemy = { ...getDefaultEnemy(), maxHp: 175_000, maxStun: 2100 }
   const [result] = await runSearch('search', [team, enemy, createDefaultFormulaConfig(), 'repeatable', true])
-  const executions = result.timeline.events.filter(({ skillType }) => skillType === 'Execution')
-  expect(executions.length).toBeGreaterThan(0)
-  expect(executions.every(e => e.isStunnedHit)).toBe(true)
-  const windows = executions.map(e => getHudStateAtTick(result.timeline, e.startTick)?.enemyStunStartTick)
-  expect(windows).not.toContain(undefined)
-  expect(new Set(windows).size).toBe(executions.length)
-  expect(result.timeline.warnings).toEqual([])
-  expect(result.timeline.dps).toBeGreaterThan(4088)
+  // The original three-stun opener cannot loop (Rex Q hits a switch cooldown on
+  // the second pass). Prove the repeatable route, then separately test the opener.
+  const [burst] = await runSearch('search', [team, enemy, createDefaultFormulaConfig(), 50, true])
+  for (const candidate of [result,burst]) {
+    const executions = candidate.timeline.events.filter(({ skillType }) => skillType === 'Execution')
+    expect(executions.length).toBeGreaterThan(0)
+    expect(executions.every(e => e.isStunnedHit)).toBe(true)
+    const windows = executions.map(e => getHudStateAtTick(candidate.timeline, e.startTick)?.enemyStunStartTick)
+    expect(windows).not.toContain(undefined)
+    expect(new Set(windows).size).toBe(executions.length)
+    expect(candidate.timeline.warnings).toEqual([])
+  }
+  expect(result.timeline.rotationBalance?.sustainable).toBe(true)
+  expect(result.timeline.rotationBalance?.repeatability?.warnings).toEqual([])
+  expect(burst.timeline.events.filter(e=>e.skillType==='Execution')).toHaveLength(3)
+  expect(burst.timeline.stunCount).toBe(3)
+  expect(burst.timeline.totalTicks).toBe(500)
+  expect(burst.timeline.dps).toBeGreaterThan(4088)
 }, 240_000)
 
-it('can finish a kill during the stun window without forcing execution', () => {
+it.each(experimentCases)('can finish a kill during the stun window without forcing execution ($name)', ({target,killTick}) => {
   const team = [createDefaultMemberBuild(0, '1004')]
-  const enemy = { ...getDefaultEnemy(), maxHp: 12_000, maxStun: 100 }
+  const enemy = { ...target, maxHp: 12_000, maxStun: 100 }
   const [result] = searchTeamRotations(team, enemy, createDefaultFormulaConfig(), 'kill', true)
-  expect(result.timeline.enemyKill?.tick).toBe(8)
-  expect(getHudStateAtTick(result.timeline, 8)?.enemyStunned).toBe(true)
+  expect(result.timeline.enemyKill?.tick).toBe(killTick)
+  expect(result.timeline.totalDamage).toBe(enemy.maxHp)
+  expect(getHudStateAtTick(result.timeline, killTick)?.enemyStunned).toBe(true)
   expect(result.timeline.stunCount).toBe(1)
   expect(result.timeline.events.some(({ skillType }) => skillType === 'Execution')).toBe(false)
 })
 
-it('checks execution legality independently of the ability to fund another round', async () => {
+it.each(experimentCases)('checks execution legality independently of the ability to fund another round ($name)', async ({target}) => {
   const team = ['1004', '1501', '1504', '1001'].map((id, slot) => createDefaultMemberBuild(slot, id))
-  const enemy = { ...getDefaultEnemy(), maxStun: 4000 }
+  const enemy = { ...target, maxStun: 4000 }
   const [result] = await runSearch('search', [team, enemy, createDefaultFormulaConfig(), 'repeatable', true])
   const executions = result.timeline.events.filter(({ skillType }) => skillType === 'Execution')
-  expect(executions.map(({ characterId }) => characterId)).toEqual(['1501'])
+  expect(executions.map(({ characterId }) => characterId)).toEqual(
+    target.def === 950 ? ['1504', '1504'] : ['1001', '1004'],
+  )
+  const windows = executions.map(e => getHudStateAtTick(result.timeline, e.startTick)?.enemyStunStartTick)
+  expect(windows).not.toContain(undefined)
+  expect(new Set(windows).size).toBe(2)
   expect(executions.every(e => e.isStunnedHit)).toBe(true)
   expect(result.stunCycleCompleted).toBeUndefined()
   expect(result.timeline.rotationBalance?.sustainable).toBe(false)
@@ -656,21 +702,21 @@ describe('visual timeline timing', () => {
     expect(standalone.intervals).toEqual([])
     expect(standalone.spans.get('q')?.endTick).toBe(20)
     const covered = buildVisualTimeline([alf('charge', 0, 72), rosyQ(20)], config)
-    expect(covered.intervals[0].endTick).toBe(50)
-    expect(calculationTickFromVisual(72, covered.intervals)).toBe(42)
+    expect(covered.intervals[0].endTick).toBe(30)
+    expect(calculationTickFromVisual(72, covered.intervals)).toBe(62)
     expect(visualTickFromCalculation(20, covered.intervals, 'before')).toBe(20)
-    expect(visualTickFromCalculation(20, covered.intervals)).toBe(50)
-    const following = buildVisualTimeline([alf('charge', 0, 72), rosyQ(20), alf('next', 33, 5)], config)
-    expect(following.intervals[0].endTick).toBe(33)
+    expect(visualTickFromCalculation(20, covered.intervals)).toBe(30)
+    const following = buildVisualTimeline([alf('charge', 0, 72), rosyQ(20), alf('next', 27, 5)], config)
+    expect(following.intervals[0].endTick).toBe(27)
   })
 
   it('uses the public Alf mask cap only when a teammate action is covered', () => {
     const q: RotationStep = { id: 'alf-q', slot: 2, actionId: '1004_10044002_Ultimate', startTick: 10, timeBasis: 'display' }
     const pending: RotationStep = { id: 'pending', slot: 3, actionId: '1504_15044002_SelfSkill',
       startTick: 0, durationTicksOverride: 80, timeBasis: 'display' }
-    expect(ACTION_MAP.get(q.actionId)).toMatchObject({ cinematicPauseSec: 5.15, timeStopMaskTicks: 51 })
+    expect(ACTION_MAP.get(q.actionId)).toMatchObject({ cinematicPauseSec: 5.15, timeStopMaskTicks: 31 })
     expect(buildVisualTimeline([q], config).intervals).toEqual([])
-    expect(buildVisualTimeline([pending, q], config).intervals).toEqual([{ stepId: q.id, startTick: 10, endTick: 61 }])
+    expect(buildVisualTimeline([pending, q], config).intervals).toEqual([{ stepId: q.id, startTick: 10, endTick: 41 }])
   })
 
   it('widens the masked Q card without widening the other card it covers', () => {
@@ -683,22 +729,35 @@ describe('visual timeline timing', () => {
     expect(shared.warnings).toEqual([])
     const singleLayout = buildTimelineCardLayout(single.events, config, single.timeStopIntervals)
     const sharedLayout = buildTimelineCardLayout(shared.events, config, shared.timeStopIntervals)
-    expect(shared.timeStopIntervals).toEqual([{ stepId: 'q', startTick: 10, endTick: 30 }])
+    expect(shared.timeStopIntervals).toEqual([{ stepId: 'q', startTick: 10, endTick: 20 }])
     expect(singleLayout.maskBands).toEqual([])
     expect(sharedLayout.maskBands).toEqual(shared.timeStopIntervals)
     expect(singleLayout.cards.get('q')?.width).toBe(5)
-    expect(sharedLayout.cards.get('q')?.width).toBe(20)
+    expect(sharedLayout.cards.get('q')?.width).toBe(10)
     expect(sharedLayout.cards.get('sweep')?.width).toBe(singleLayout.cards.get('sweep')?.width)
   })
 
-  it('keeps both detectives’ confirmed full-stop casts off the battle clock even with hitstop enabled', () => {
+  it('keeps every public Q off the battle clock even with hitstop enabled', () => {
+    const ultimates = [...ACTION_MAP.values()].filter(({ skillType }) => skillType === 'Ultimate')
+    const withHitstop = { ...config, includeHitstopInDuration: true }
+    expect(ultimates.length).toBeGreaterThan(0)
+    for (const action of ultimates) {
+      expect(action.timeStopMaskTicks, action.id).toBeGreaterThanOrEqual(0)
+      expect(getEffectiveDurationTicks(action, withHitstop, 10), action.id).toBe(0)
+    }
     const male = ACTION_MAP.get('1002_10023001_Ultimate')!
     const female = ACTION_MAP.get('1001_10013001_Ultimate')!
-    const withHitstop = { ...config, includeHitstopInDuration: true }
-    expect(getEffectiveDurationTicks(female, withHitstop)).toBe(0)
-    expect(getEffectiveDurationTicks(male, withHitstop)).toBe(0)
-    expect(female.timeStopMaskTicks).toBe(43)
-    expect(male.timeStopMaskTicks).toBe(38)
+    expect(female.timeStopMaskTicks).toBe(3)
+    expect(male.timeStopMaskTicks).toBe(8)
+  })
+
+  it('advances Cordelia A4 by nine ticks inside Morgane Q and keeps its seven remaining ticks', () => {
+    const attack: RotationStep = { id: 'a4', slot: 0, actionId: '1011_10111041_BasicAttack', startTick: 147, timeBasis: 'display' }
+    const q: RotationStep = { id: 'q', slot: 1, actionId: '1507_15073001_Ultimate', startTick: 149, timeBasis: 'display' }
+    const layout = buildVisualTimeline([attack, q], config)
+    expect(layout.intervals).toEqual([{ stepId: 'q', startTick: 149, endTick: 158 }])
+    expect(layout.spans.get('a4')).toMatchObject({ releaseTick: 149, endTick: 165 })
+    expect(calculationTickFromVisual(165, layout.intervals) - calculationTickFromVisual(158, layout.intervals)).toBe(7)
   })
 
   it('moves the selection to a legal overlap and shifts the suffix once', () => {
@@ -716,8 +775,8 @@ describe('visual timeline timing', () => {
     expect(buildVisualTimeline(steps, config).intervals).toEqual([])
     const moved = moveSelectedStepEarlier(steps, config, 'q')!
     const [mask] = buildVisualTimeline(moved.steps, config).intervals
-    expect(mask.endTick).toBe(25)
-    expect(moved.steps[2].startTick).toBe(26)
+    expect(mask).toEqual({ stepId: 'q', startTick: 2, endTick: 12 })
+    expect(moved.steps[2].startTick).toBe(25)
     expect(moved.steps[3].startTick - moved.steps[2].startTick).toBe(34)
   })
 
@@ -730,11 +789,11 @@ describe('visual timeline timing', () => {
     ]
     const moved = moveSelectedStepEarlier(steps, config, 'assist')!
     const timeline = buildVisualTimeline(moved.steps, config)
-    expect(moved.steps.map(({ startTick }) => startTick)).toEqual([0, 3, 24, 39])
-    expect(moved.endShift).toBe(-9)
+    expect(moved.steps.map(({ startTick }) => startTick)).toEqual([0, 3, 24, 43])
+    expect(moved.endShift).toBe(-5)
     expect(timeline.spans.get('assist')!.step.startTick).toBeLessThan(timeline.spans.get('charge')!.endTick)
     expect(timeline.spans.get('q')!.step.startTick).toBe(timeline.spans.get('charge')!.endTick)
-    expect(timeline.intervals).toEqual([])
+    expect(timeline.intervals).toEqual([{stepId:'q',startTick:24,endTick:27}])
   })
 })
 
@@ -768,7 +827,7 @@ describe('verified skill hits and state', () => {
     const enemy = { ...getDefaultEnemy(), initialFullUlt: true }
     const q = { id: 'quench', slot: 0, actionId: '1501_15013001_Ultimate', startTick: 0, timeBasis: 'display' } as const
     const e = { ...q, id: 'flare', actionId: '1501_15014201_SelfSkill', startTick: 5 }
-    const a1 = { ...e, id: 'a1', actionId: '1501_15011111_BasicAttack', startTick: 26 }
+    const a1 = { ...e, id: 'a1', actionId: '1501_15011111_BasicAttack', startTick: 28 }
     const a2 = { ...a1, id: 'a2', actionId: '1501_15011121_BasicAttack' }
     const a4 = { ...a1, id: 'a4', actionId: '1501_15011141_quick_BasicAttack' }
 
@@ -1032,7 +1091,7 @@ describe('verified skill hits and state', () => {
     const a1: RotationStep = { id: 'a1', slot: 0, actionId: '1009_10091011_BasicAttack', startTick: 0, timeBasis: 'display' }
     const ally = { ...a1, id: 'ally', slot: 1, actionId: '1001_10011011_BasicAttack', startTick: 2 }
     const a2 = { ...a1, id: 'a2', actionId: '1009_10091021_BasicAttack', startTick: 27 }
-    expect(simulateTimeline(team, [a1, ally, { ...a2, startTick: 9 }], enemy, config).warnings).toEqual([])
+    expect(simulateTimeline(team, [a1, ally, { ...a2, startTick: 8 }], enemy, config).warnings).toEqual([])
     const stale = simulateTimeline(team, [a1, ally, a2], enemy, config)
     expect(stale.events.at(-1)).toMatchObject({ damage: 0, warnings: ['需在前置动作后衔接'] })
   })
@@ -1045,7 +1104,7 @@ describe('verified skill hits and state', () => {
     const a2 = { ...a1, id: 'a2', actionId: '1009_10091021_BasicAttack',
       startTick: getEffectiveDurationTicks(ACTION_MAP.get(a1.actionId)!, config) }
     const quick = { ...a1, id: 'quick', actionId: '1009_10092003_level2_ChargeAttack',
-      startTick: a2.startTick + getEffectiveDurationTicks(ACTION_MAP.get(a2.actionId)!, config) }
+      startTick: a2.startTick + getComboActionDurationTicks(ACTION_MAP.get(a2.actionId)!, config, ACTION_MAP.get('1009_10092003_level2_ChargeAttack')) }
     expect(simulateTimeline(team, [{ ...quick, startTick: 0 }], enemy, createDefaultFormulaConfig())
       .warnings[0]?.message).toContain('前置动作')
     const options = getAllowedForegroundActionsAtTick(team, [a1, a2], enemy, config, 0, quick.startTick)
@@ -1401,7 +1460,8 @@ describe('Data Sync, Timeline Simulation, Strategy Engine & Local Box Optimizer'
       pairs: [], message: expect.stringContaining('8 名'),
     })
     expect(box.characters[1].level).toBe(80)
-  }, 30000)
+  // Keep the real dual-team search and every inventory assertion under a loaded offline pool.
+  }, 60_000)
 
   it('defaults warehouse optimization to a repeatable round and exports the full recovery tail', async () => {
     const box = createStarterPlayerBox()
@@ -1428,8 +1488,18 @@ describe('Data Sync, Timeline Simulation, Strategy Engine & Local Box Optimizer'
     const end = timeline.totalTicks
     expect(candidate.rotationSettings).toEqual({ mode: 'repeatable' })
     expect(timeline.rotationBalance?.sustainable).toBe(true)
-    expect(candidate.team.flatMap(({ catalystIds }) => catalystIds ?? [])).toEqual(['21501018'])
-    expect(computeTeamCatalystPower(candidate.team)).toBe(1)
+    // On this capture no charged hit consumes Hunting in its chain window.
+    // A catalyst in the warehouse is not a guaranteed upgrade.
+    expect(candidate.team.flatMap(({ catalystIds }) => catalystIds ?? [])).toEqual([])
+    expect(computeTeamCatalystPower(candidate.team)).toBe(0)
+    for (const target of candidate.team) {
+      const trial = candidate.team.map(m => ({ ...m, catalystIds: m === target ? ['21501018'] : [] }))
+      expect(computeTeamCatalystPower(trial)).toBe(1)
+      const fitted = replayRotation(trial, candidate.steps, carriageTarget, formulaConfig,
+        visualEndTickForBattleDuration(candidate.steps, formulaConfig, end), { mode: 'repeatable' })
+      expect(fitted.warnings).toEqual([])
+      expect(fitted.totalDamage).toBe(timeline.totalDamage)
+    }
     expect(timeline.stunCount).toBeGreaterThan(0)
     expect(timeline.warnings).toEqual([])
     expect(candidate.strategy.targetDurationSec).toBe(end / 10)
@@ -1676,7 +1746,7 @@ describe('Data Sync, Timeline Simulation, Strategy Engine & Local Box Optimizer'
     const spans = result.buffSpans.filter(b => b.id === 'life_simulacrum')
     // Refreshing the capped third stack coalesces adjacent equal spans.
     expect(spans.map(b => [b.startTick, b.endTick, b.summary])).toEqual([
-      [2, 22, '1层 · 16秒'], [22, 42, '2层 · 16秒'], [42, 222, '3层 · 16秒'], [232, 392, '1层 · 16秒'],
+      [3, 23, '1层 · 16秒'], [23, 43, '2层 · 16秒'], [43, 223, '3层 · 16秒'], [233, 393, '1层 · 16秒'],
     ])
     expect(spans.at(-1)!.endTick - spans.at(-1)!.startTick).toBe(160)
   })
@@ -1830,8 +1900,8 @@ describe('Data Sync, Timeline Simulation, Strategy Engine & Local Box Optimizer'
     const summary = summarizeRotation(team, timeline)
     const [alf, rosy] = summary.members
     expect(summary.duration).toBe(2.5)
-    expect(alf).toMatchObject({ fieldSeconds: 1.1, normalFieldSeconds: 0.4, stunApplied: 64 })
-    expect(rosy).toMatchObject({ fieldSeconds: 1.4, normalFieldSeconds: 0.7, stunApplied: 0 })
+    expect(alf).toMatchObject({ fieldSeconds: 1.1, normalFieldSeconds: 0.6, stunApplied: 64 })
+    expect(rosy).toMatchObject({ fieldSeconds: 1.4, normalFieldSeconds: 0.6, stunApplied: 0 })
     expect(summary.stunApplied).toBe(64)
     expect(rosy.stunPotentialWhileStunned).toBeGreaterThan(0)
     expect(alf.actions).toHaveLength(1)
@@ -2123,22 +2193,24 @@ describe('Data Sync, Timeline Simulation, Strategy Engine & Local Box Optimizer'
     expect(casts(held)).toEqual([[0, true], [1, false]])
   }, 240_000)
 
-  it('keeps a worthwhile ultimate when the repeatable warehouse search can fund only part of the burst', async () => {
+  it('funds the setup and a stun-window ultimate in the carried two-character round', async () => {
     const team = ['1001', '1011'].map((id, slot) => createDefaultMemberBuild(slot, id))
     const enemy = { ...getDefaultEnemy(), maxStun: 6000, initialFullUlt: true }
     const [result] = await runSearch('search', [team, enemy, createDefaultFormulaConfig(), 'repeatable', true, 'damage'])
     expect(result.timeline.warnings).toHaveLength(0)
     expect(result.timeline.rotationBalance?.sustainable).toBe(true)
     const ultimates = result.timeline.events.filter(({ actionId }) => (ACTION_MAP.get(actionId)?.ultCost ?? 0) > 0)
-    expect(ultimates.map(({ slot, isStunnedHit }) => [slot, isStunnedHit])).toEqual([[1, false]])
+    expect(ultimates.map(({ slot, isStunnedHit }) => [slot, isStunnedHit])).toEqual([[1, false], [0, true]])
+    expect(result.stunCycleCompleted).toBe(true)
+    expect(result.timeline.rotationBalance?.repeatability?.warnings).toEqual([])
     expect(canRecommendRotation(result, true, team)).toBe(true)
   }, 240_000)
 
-  it('compares damaging team buff actions together in the same stun cycle', async () => {
+  it.each(experimentCases)('compares damaging team buff actions together in the same stun cycle ($name)', async ({target,heldDps,bestFloor}) => {
     const team = ['1505', '1003', '1008'].map((id, slot) => ({
       ...createDefaultMemberBuild(slot, id), constellation: id === '1003' ? 2 : 1,
     }))
-    const enemy = { ...getDefaultEnemy(), maxStun: 2500, initialFullUlt: true }
+    const enemy = { ...target, maxStun: 2500, initialFullUlt: true }
     const [result] = await runSearch('search', [team, enemy, createDefaultFormulaConfig(), 'stun_cycle', true])
     expect(result.stunCycleCompleted).toBe(true)
     expect(result.timeline.warnings).toEqual([])
@@ -2153,7 +2225,17 @@ describe('Data Sync, Timeline Simulation, Strategy Engine & Local Box Optimizer'
       'cynthia_sweetness', 'firtho_needle_team_atk',
     ]))
     expect(combo.buffSpans.some(b => b.id === 'firtho_needle_team_atk' && b.summary.includes('攻击力+12%'))).toBe(true)
-    expect(result.timeline.dps).toBeGreaterThanOrEqual(9501)
+    // The old 9501 score predated the new release frames, execution pause
+    // and short charge. Compare a legal three-Q / full-hold route under this clock.
+    const steps = heldSupport.steps as RotationStep[]
+    const cfg = createDefaultFormulaConfig()
+    const benchmark = simulateTimeline(team, steps, enemy, cfg,
+      visualEndTickForBattleDuration(steps, cfg, heldSupport.length))
+    expect(benchmark.warnings).toEqual([])
+    expect(benchmark.totalTicks).toBe(getFirstStunEndTick(benchmark.snapshots))
+    expect(benchmark.dps).toBe(heldDps)
+    expect(result.timeline.dps).toBeGreaterThan(benchmark.dps)
+    expect(result.timeline.totalDamage).toBeGreaterThanOrEqual(bestFloor)
   }, 240_000)
 
   it('keeps the higher-DPS stun cycle after applying the time-stop mask to the candidates', async () => {
@@ -2208,13 +2290,13 @@ describe('Data Sync, Timeline Simulation, Strategy Engine & Local Box Optimizer'
     expect(best.timeline.warnings).toEqual([])
     const combo = simulateTimeline(team, [
       { id: 'charge', slot: 3, actionId: '1504_15042002_ChargeAttack', startTick: 0 },
-      { id: 'shot', slot: 3, actionId: '1504_15044002_SelfSkill', startTick: 23 },
+      { id: 'shot', slot: 3, actionId: '1504_15044002_SelfSkill', startTick: 27 },
       { id: 'ally', slot: 2, actionId: '1004_10041011_BasicAttack', startTick: 60 },
     ], enemy, createDefaultFormulaConfig())
     expect(combo.warnings).toEqual([])
     expect(combo.events[1].startTick).toBe(combo.events[0].endTick)
     expect(combo.buffSpans.find(b => b.id === 'rosy_floral_rhythm')).toMatchObject({
-      startTick: 23, endTick: 523, summary: '全队伤害加深+20% · 50秒',
+      startTick: 27, endTick: 527, summary: '全队伤害加深+20% · 50秒',
     })
     expect(combo.events[2].activeBuffs.some(b => b.id === 'rosy_floral_rhythm')).toBe(true)
     expect(best.timeline.events.some(({ slot, damage, activeBuffs }) =>
@@ -2248,23 +2330,23 @@ describe('Data Sync, Timeline Simulation, Strategy Engine & Local Box Optimizer'
 
     const alfCombo = simulateTimeline(team, [
       { id: 'alf-e', slot: 2, actionId: '1004_10044001_SelfSkill', startTick: 0 },
-      { id: 'alf-shot-1', slot: 2, actionId: '1004_10042001_SelfSkill', startTick: 10 },
-      { id: 'alf-shot-2', slot: 2, actionId: '1004_10042001_SelfSkill', startTick: 22 },
+      { id: 'alf-shot-1', slot: 2, actionId: '1004_10042001_SelfSkill', startTick: 8 },
+      { id: 'alf-shot-2', slot: 2, actionId: '1004_10042001_SelfSkill', startTick: 12 },
     ], enemy, config)
     expect(alfCombo.warnings).toEqual([])
-    expect(getHudStateAtTick(alfCombo, 22)?.slotResource[2]).toBe(4)
-    expect(getHudStateAtTick(alfCombo, 23)?.slotResource[2]).toBe(3)
-    expect(getHudStateAtTick(alfCombo, 23)?.slotSecondaryResource[2]).toBe(3)
+    expect(getHudStateAtTick(alfCombo, 12)?.slotResource[2]).toBe(4)
+    expect(getHudStateAtTick(alfCombo, 13)?.slotResource[2]).toBe(3)
+    expect(getHudStateAtTick(alfCombo, 13)?.slotSecondaryResource[2]).toBe(3)
 
     const timeline = simulateTimeline(team, [
       { id: 'alf-e', slot: 2, actionId: '1004_10044001_SelfSkill', startTick: 0 },
-      { id: 'alf-shot', slot: 2, actionId: '1004_10042001_SelfSkill', startTick: 10 },
+      { id: 'alf-shot', slot: 2, actionId: '1004_10042001_SelfSkill', startTick: 8 },
       { id: 'alf-q', slot: 2, actionId: '1004_10044002_Ultimate', startTick: 22 },
       { id: 'ashley-q', slot: 1, actionId: '1501_15013001_Ultimate', startTick: 50 },
       { id: 'ashley-q2', slot: 1, actionId: '1501_15013002_Ultimate', startTick: 90 },
     ], enemy, config)
-    expect(getHudStateAtTick(timeline, 10)?.slotResource[2]).toBe(5)
-    expect(getHudStateAtTick(timeline, 11)?.slotResource[2]).toBe(4)
+    expect(getHudStateAtTick(timeline, 8)?.slotResource[2]).toBe(5)
+    expect(getHudStateAtTick(timeline, 9)?.slotResource[2]).toBe(4)
     expect(getHudStateAtTick(timeline, 24)?.slotResource[2]).toBe(4)
     expect(getHudStateAtTick(timeline, 24)?.slotSecondaryResource[2]).toBe(6)
     expect(getHudStateAtTick(timeline, 70)?.slotResource[1]).toBe(10)

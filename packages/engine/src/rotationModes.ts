@@ -1,10 +1,9 @@
 import { CHARACTER_MAP, isBreakRole } from './catalog'
 import { clipTimelineToEnemyKill, getFiniteEnemyHp } from './enemyKill'
-import { getFirstStunEndTick } from './stun'
 import { computeTeamStats } from './stats'
 import { getAllowedForegroundActionsAtTick, getAllowedForegroundActionsFromTimeline, getHudStateAtTick, simulateTimeline } from './timeline'
 import type { TimelineCarryover } from './timeline'
-import { calculationTickFromVisual, visualEndTickForBattleDuration } from './timelineTiming'
+import { calculationTickFromVisual } from './timelineTiming'
 import type {
   EnemyDef, FormulaConfig, RotationObjective, RotationResource, RotationResourceBalance, RotationResourceState,
   RotationSettings, RotationStep, TeamMemberBuild, TimelineResult,
@@ -76,16 +75,10 @@ function replayRepeatableRound(
       switchReadyTick: Math.max(0, (finalState?.switchReadyTick ?? 0) - timeline.totalTicks) }
   }
 
-  let first = simulate(endTick)
+  const first = simulate(endTick)
   if (stopOnOpeningWarning && first.timeline.warnings.some(({ message }) => stopOnOpeningWarning(message))) {
     return first.timeline
   }
-  const recovery = teamUsesStunWindow(team) ? getFirstStunEndTick(first.timeline.snapshots) : 0
-  if (recovery > first.timeline.totalTicks) {
-    endTick = visualEndTickForBattleDuration(steps, config, recovery)
-    first = simulate(endTick)
-  }
-  endTick = visualEndTickForBattleDuration(steps, config, first.timeline.totalTicks)
 
   let rounds = 1
   let warnings = first.timeline.warnings
@@ -140,6 +133,7 @@ export function replayRotation(
   options?: {
     teamStats?: ReturnType<typeof computeTeamStats>
     stopOnOpeningWarning?: (message: string) => boolean
+    compactHud?: boolean
     carryStamina?: boolean
   },
 ): TimelineResult {
@@ -152,7 +146,7 @@ export function replayRotation(
     if (settings.mode !== 'single' || settings.stopAtKill || !Number.isInteger(ticks) || ticks < 1 || ticks > 1800) {
       throw new Error('固定战斗窗口仅支持 1–1800 战斗刻的单轮，不能同时启用击杀截止或循环')
     }
-    return simulateTimeline(team, steps, enemy, effectiveConfig, 0, false, { teamStats, battleWindowTicks: ticks })
+    return simulateTimeline(team, steps, enemy, effectiveConfig, 0, false, { teamStats, battleWindowTicks: ticks, compactHud: options?.compactHud })
   }
   if (settings.mode === 'single') return clip(simulateTimeline(team, steps, enemy, effectiveConfig, endTick, false, { teamStats }))
   if (settings.mode === 'repeatable' && killHp === undefined) {
@@ -203,8 +197,21 @@ export function getRotationInsertableActions(
   team: TeamMemberBuild[], steps: RotationStep[], enemy: EnemyDef, config: FormulaConfig,
   endTick: number, settings: RotationSettings, slot: number, cursor: number,
 ) {
-  if (settings.mode !== 'cycle') return getAllowedForegroundActionsAtTick(team, steps, enemy, configForRotation(config, settings), slot, cursor)
-  const prefix = replayRotation(team, steps, enemy, config, endTick, settings, cursor)
-  return getAllowedForegroundActionsFromTimeline(team, prefix, enemy, configForRotation(config, settings), slot,
-    calculationTickFromVisual(cursor, prefix.timeStopIntervals), cursor)
+  const evaluate = (at: number, from: RotationStep[]) => {
+    if (settings.mode !== 'cycle') return getAllowedForegroundActionsAtTick(team, from, enemy, configForRotation(config, settings), slot, at)
+    const prefix = replayRotation(team, from, enemy, config, endTick, settings, at)
+    return getAllowedForegroundActionsFromTimeline(team, prefix, enemy, configForRotation(config, settings), slot,
+      calculationTickFromVisual(at, prefix.timeStopIntervals), at)
+  }
+  const atCursor = evaluate(cursor, steps)
+  if (!atCursor.some((item) => item.continuationReadyTick !== undefined)) return atCursor
+  const prefix = steps.filter((step) => step.startTick <= cursor)
+  const delayed = new Map<number, ReturnType<typeof evaluate>>()
+  return atCursor.map((item) => {
+    const ready = item.continuationReadyTick
+    if (ready === undefined) return item
+    if (!delayed.has(ready)) delayed.set(ready, evaluate(ready, prefix))
+    const option = delayed.get(ready)?.find(({ action }) => action.id === item.action.id)
+    return option?.allowed ? { ...option, continuationReadyTick: ready } : item
+  })
 }

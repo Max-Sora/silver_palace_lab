@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { decimal, resultDps } from '../storage/gearDisplay'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ACTION_MAP,
@@ -19,6 +20,7 @@ import {
   prepareInsertionTick,
   REACTOR_MAX,
   RED_SHOES_BUFF_ID,
+  SWITCH_CHARACTER_ACTION_ID,
   visualTickFromCalculation,
 } from '@sp-lab/engine'
 import type { ActiveBuffInfo, ElementType, TimelineBuffSpan, TimelineDirectHit, TimelineEventResult, TimelineResonanceEvent } from '@sp-lab/engine'
@@ -273,6 +275,7 @@ interface InsertMenuState {
   open: boolean
   slot: number
   tick: number
+  switchTick: number
   afterUltimateId?: string
   x: number
   y: number
@@ -281,6 +284,7 @@ const insertMenu = ref<InsertMenuState>({
   open: false,
   slot: 0,
   tick: 0,
+  switchTick: 0,
   x: 120,
   y: 120,
 })
@@ -400,6 +404,25 @@ const menuInsertableItems = computed(() =>
       )
     : [],
 )
+
+const manualSwitchMarkers = computed(() => store.timelineResult.value.events.filter(({ actionId }) =>
+  actionId === SWITCH_CHARACTER_ACTION_ID))
+const existingSwitchMarker = computed(() => {
+  if (!insertMenu.value.open) return
+  const { slot, switchTick } = insertMenu.value
+  return manualSwitchMarkers.value.find((event) => event.slot === slot &&
+    (event.visualStartTick ?? event.startTick) === switchTick)
+})
+const manualSwitchWarning = computed(() => {
+  if (!insertMenu.value.open || existingSwitchMarker.value) return
+  return store.manualSwitchWarning(insertMenu.value.slot, insertMenu.value.switchTick)
+})
+function toggleManualSwitch() {
+  const existing = existingSwitchMarker.value
+  if (existing) store.deleteSteps([existing.stepId])
+  else if (!manualSwitchWarning.value) store.insertManualSwitch(insertMenu.value.slot, insertMenu.value.switchTick)
+  insertMenu.value.open = false
+}
 
 const visibleMenuActions = computed(() => {
   const list = showUnavailableActions.value
@@ -697,8 +720,8 @@ const buffSegmentsBySlot = computed(() => new Map(store.team.value.map(({ slot }
 })))
 
 function clampPopoverPos(clientX: number, clientY: number) {
-  const menuW = 320
-  const menuH = 420
+  const menuW = Math.min(320, window.innerWidth - 24)
+  const menuH = Math.min(430, window.innerHeight - 24)
   const x = Math.max(12, Math.min(window.innerWidth - menuW - 12, clientX + 6))
   const y = Math.max(12, Math.min(window.innerHeight - menuH - 12, clientY + 6))
   return { x, y }
@@ -706,6 +729,7 @@ function clampPopoverPos(clientX: number, clientY: number) {
 
 function openInsertMenuAt(slot: number, tick: number, clientX: number, clientY: number, afterUltimateId?: string) {
   if (!store.team.value[slot]?.characterId) return
+  const switchTick = tick
   const previous = [...releaseSpans.value.values()].reverse().find(({ step }) => step.startTick < tick)
   const ultimateAtCursor = store.steps.value.some(({ startTick, actionId }) =>
     startTick === tick && ACTION_MAP.get(actionId)?.skillType === 'Ultimate')
@@ -719,6 +743,7 @@ function openInsertMenuAt(slot: number, tick: number, clientX: number, clientY: 
     open: true,
     slot,
     tick: Math.max(0, tick),
+    switchTick,
     afterUltimateId,
     x: pos.x,
     y: pos.y,
@@ -1215,7 +1240,7 @@ function exportCsv() {
           <div class="hud-quick-stats">
             <span>总伤 <strong>{{ store.timelineResult.value.totalDamage.toLocaleString() }}</strong></span>
             <span>轴长 <strong>{{ store.timelineResult.value.totalSeconds }}s</strong></span>
-            <span>DPS <strong class="hud-dps">{{ store.timelineResult.value.dps.toLocaleString() }}</strong></span>
+            <span>DPS <strong class="hud-dps">{{ decimal(resultDps(store.timelineResult.value)) }}</strong></span>
           </div>
           <div class="rotation-mode-bar">
             <RotationObjectiveSelect v-if="!store.windowTicks.value" v-model="store.rotationObjective.value" :can-kill="store.canKillEnemy.value" />
@@ -1516,6 +1541,7 @@ function exportCsv() {
                     <button
                       type="button"
                       class="btn btn-sm cs-add-btn"
+                      :aria-label="'给' + (CHARACTER_MAP.get(m.characterId ?? '')?.name ?? '本槽角色') + '插入动作或切人'"
                       title="在当前游标处为该角色插入动作（也可在轨道右键）"
                       @click="onQuickInsertBtn($event, m.slot)"
                     >
@@ -1596,9 +1622,24 @@ function exportCsv() {
                   @click.stop
                 />
 
+                <button
+                  v-for="marker in manualSwitchMarkers.filter((event) => event.slot === m.slot)"
+                  :key="marker.stepId"
+                  :data-switch-marker="marker.stepId"
+                  type="button"
+                  class="timeline-switch-marker"
+                  :class="{ invalid: marker.warnings.length }"
+                  :style="{ left: `${(dragCardLayout ?? cardLayout).cards.get(marker.stepId)!.start * pxPerTick}px` }"
+                  :title="marker.warnings[0] ?? `切换至${marker.characterName} · ${(marker.startTick / 10).toFixed(1)}s`"
+                  :aria-label="`切换至${marker.characterName}`"
+                  @pointerdown.stop
+                  @click.stop="openInsertMenuAt(marker.slot, marker.visualStartTick ?? marker.startTick, $event.clientX, $event.clientY)"
+                  @contextmenu.stop.prevent="openInsertMenuAt(marker.slot, marker.visualStartTick ?? marker.startTick, $event.clientX, $event.clientY)"
+                />
+
                 <!-- Draggable Action Bars (centered cleanly in fixed 108px row) -->
                 <button
-                  v-for="ev in store.timelineResult.value.events.filter((event) => event.slot === m.slot)"
+                  v-for="ev in store.timelineResult.value.events.filter((event) => event.slot === m.slot && event.actionId !== SWITCH_CHARACTER_ACTION_ID)"
                   :key="ev.stepId"
                   :data-step-id="ev.stepId"
                   type="button"
@@ -1829,7 +1870,7 @@ function exportCsv() {
           </strong>
           <span class="pill pill-accent">t = {{ (insertMenu.tick / 10).toFixed(1) }}s</span>
         </div>
-        <button type="button" class="btn btn-sm" @click="insertMenu.open = false">✕</button>
+        <button type="button" class="btn btn-sm" aria-label="关闭动作列表" @click="insertMenu.open = false">✕</button>
       </div>
 
       <label class="toggle-line">
@@ -1838,6 +1879,20 @@ function exportCsv() {
       </label>
 
       <div class="ip-action-list">
+        <button
+          type="button"
+          class="action-btn manual-switch-option"
+          :class="{ locked: manualSwitchWarning }"
+          :disabled="Boolean(manualSwitchWarning)"
+          @click="toggleManualSwitch"
+        >
+          <div class="action-btn-head">
+            <strong>{{ existingSwitchMarker ? '移除切人标记' : '只切人，保留原动作' }}</strong>
+            <span class="pill">{{ (calculationTickFromVisual(insertMenu.switchTick, timeStopIntervals) / 10).toFixed(1) }}s</span>
+          </div>
+          <div v-if="!manualSwitchWarning && !existingSwitchMarker" class="muted">切回仍在施法的队友可保留满釜，普通切人冷却照常计算。</div>
+          <div v-if="manualSwitchWarning" class="lock-reason">{{ manualSwitchWarning }}</div>
+        </button>
         <button
           v-for="item in visibleMenuActions"
           :key="item.action.id"
@@ -2556,6 +2611,53 @@ function exportCsv() {
   border-bottom: 2px dashed rgb(255 255 255 / 90%);
   pointer-events: none;
 }
+.manual-switch-option {
+  flex: none;
+  min-height: 44px;
+  line-height: 1.5;
+}
+.manual-switch-option .lock-reason, .manual-switch-option .muted {
+  font-size: max(14px,.875rem);
+  white-space: normal;
+}
+.manual-switch-option .action-btn-head {
+  justify-content: space-between;
+}
+.timeline-switch-marker {
+  position: absolute;
+  top: calc(var(--action-bar-top) - 5px);
+  z-index: 21;
+  width: 18px;
+  height: calc(var(--action-bar-height) + 10px);
+  transform: translateX(-50%);
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: #2dd4bf;
+  cursor: pointer;
+}
+.timeline-switch-marker::before,
+.timeline-switch-marker::after {
+  position: absolute;
+  left: 50%;
+  content: '';
+  background: currentColor;
+  box-shadow: 0 0 0 1px #134e4a;
+}
+.timeline-switch-marker::before {
+  inset-block: 3px;
+  width: 2px;
+  transform: translateX(-50%);
+}
+.timeline-switch-marker::after {
+  top: 0;
+  width: 6px;
+  height: 6px;
+  transform: translateX(-50%) rotate(45deg);
+}
+.timeline-switch-marker.invalid {
+  color: #f87171;
+}
 .action-release-mark {
   position: absolute;
   inset-block: 4px;
@@ -2676,8 +2778,8 @@ function exportCsv() {
 .insert-popover {
   position: fixed;
   z-index: 110;
-  width: 320px;
-  max-height: 430px;
+  width: min(320px, calc(100vw - 24px));
+  max-height: min(430px, calc(100dvh - 24px));
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2711,6 +2813,7 @@ function exportCsv() {
   flex-direction: column;
   gap: 6px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   max-height: 330px;
 }
 .action-btn {
@@ -2909,5 +3012,8 @@ function exportCsv() {
 .step-state img{width:28px;height:28px;border-radius:50%;object-fit:cover}
 .step-state b{color:var(--accent)}
 .step-state small{color:var(--text-secondary);font-variant-numeric:tabular-nums}
-@media(max-width:600px){.step-controls{width:100%;gap:4px}.step-controls button{flex:1;padding-inline:3px;font-size:12px}}
+@media(max-width:600px){.step-controls{width:100%;gap:4px}.step-controls button{flex:1;min-height:44px;padding-inline:3px;font-size:.875rem}
+.toolbar button{min-width:44px;min-height:44px;font-size:.875rem}
+.zoom-controls,.step-state{font-size:.875rem}
+.step-controls button,.toolbar button{touch-action:manipulation}}
 </style>

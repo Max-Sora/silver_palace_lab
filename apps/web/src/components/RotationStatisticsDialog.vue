@@ -117,7 +117,7 @@ const baselineScope = computed(() => person.value ? person.value.previous : base
           </div>
           <div v-if="!person" class="stat-tile">
             <span>DPS</span>
-            <ComparisonValue :value="statistics.dps" :baseline="baseline?.dps" />
+            <ComparisonValue :value="statistics.duration ? statistics.damage / statistics.duration : 0" :digits="2" :baseline="baseline?.duration ? baseline.damage / baseline.duration : undefined" />
           </div>
           <div class="stat-tile">
             <span>实际削韧</span>

@@ -19,14 +19,14 @@ const gauges = (result: ReturnType<typeof simulateTimeline>, tick: number) => {
 it('keeps Preview temporary and only turns it into Results on short E during the action window', () => {
   const prefix = [step(basic, 0)]
   const optionsAt = (tick: number) => getAllowedForegroundActionsAtTick(team, prefix, enemy, config, 0, tick)
-  // The conversion window opens at 4 but A1 still owns this slot until 5.
+  // The conversion window opens at 4 but A1 still owns this slot until 6.
   expect(optionsAt(4).find(({ action }) => action.id === practice)?.allowed).toBe(false)
-  expect(optionsAt(5).find(({ action }) => action.id === practice)?.allowed).toBe(true)
+  expect(optionsAt(6).find(({ action }) => action.id === practice)?.allowed).toBe(true)
   expect(optionsAt(26).find(({ action }) => action.id === practice)?.allowed).toBe(false)
-  const withPractice = simulateTimeline(team, [...prefix, step(practice, 5)], enemy, config, 30)
+  const withPractice = simulateTimeline(team, [...prefix, step(practice, 6)], enemy, config, 30)
   expect(withPractice.warnings).toEqual([])
   expect(gauges(withPractice, 3)).toEqual([10, 20, 0])
-  expect(gauges(withPractice, 5)).toEqual([10, 0, 20])
+  expect(gauges(withPractice, 6)).toEqual([10, 0, 20])
   expect(withPractice.events[1].damage).toBe(0)
   expect(withPractice.buffSpans.some(({ id }) => id === 'guna_illumination')).toBe(false)
   const expired = simulateTimeline(team, prefix, enemy, config, 30)
@@ -38,11 +38,11 @@ it('keeps Preview temporary and only turns it into Results on short E during the
 
 it('fills Results directly on the three public entry hits and pays 300 on release', () => {
   const cfg = { ...config, initialReactorEnergy: 100 }
-  const result = simulateTimeline([guna], [step(entry, 0), step(focus, 19)], enemy, cfg)
+  const result = simulateTimeline([guna], [step(entry, 0), step(focus, 20)], enemy, cfg)
   expect(result.warnings).toEqual([])
   expect(gauges(result, 4)).toEqual([100, 0, 200])
   expect(gauges(result, 16)).toEqual([150, 0, 300])
-  expect(gauges(result, 34)).toEqual([150, 0, 0])
+  expect(gauges(result, 35)).toEqual([150, 0, 0])
   expect(result.events[1].directHits).toHaveLength(3)
   const usingPractice = simulateTimeline([guna], [step(entry, 0), step(practice, 17)], enemy, cfg)
   expect(usingPractice.events[1].warnings[0]).toContain('实践窗口')
@@ -51,10 +51,10 @@ it('fills Results directly on the three public entry hits and pays 300 on releas
 
 it('clears the preceding basic’s theory before converting the current swing once', () => {
   const second = '1016_10161021_BasicAttack'
-  const result = simulateTimeline(team, [step(basic, 0), step(second, 5), step(practice, 15), step(practice, 16)], enemy, config)
-  expect(gauges(result, 9)).toEqual([30, 40, 0])
-  expect(gauges(result, 15)).toEqual([30, 0, 40])
-  expect(gauges(result, 16)).toEqual([30, 0, 40])
+  const result = simulateTimeline(team, [step(basic, 0), step(second, 6), step(practice, 17), step(practice, 18)], enemy, config)
+  expect(gauges(result, 10)).toEqual([30, 40, 0])
+  expect(gauges(result, 17)).toEqual([30, 0, 40])
+  expect(gauges(result, 18)).toEqual([30, 0, 40])
   expect(result.warnings).toHaveLength(1)
 })
 

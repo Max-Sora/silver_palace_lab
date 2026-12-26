@@ -1,4 +1,4 @@
-import { ACTION_MAP, CHARACTER_MAP, ENEMY_MAP, REVELATION_MAP, MOTIVE_MAP, CATALYST_MAP,
+import { ACTION_MAP, SWITCH_CHARACTER_ACTION_ID, CHARACTER_MAP, ENEMY_MAP, REVELATION_MAP, MOTIVE_MAP, CATALYST_MAP,
   MAX_CATALYSTS_PER_MEMBER, REACTOR_MAX, SUIT_MAP, computeTeamCatalystPower, getTeamCatalystPowerLimit } from './catalog'
 import { GEAR_MAP, getEquippedGear } from './gear'
 import { getCharacterBreakStage, getTalentNodes } from './talents'
@@ -125,7 +125,7 @@ export function checkOpeningResources(team: TeamMemberBuild[], settings: Rotatio
  * reject any edit to the input and report the first difference, even if it scores better.
  * Seconds are a strict battle-clock budget for a fixed window, not a damage divisor.
  */
-export function reviewRotation(input: ReviewInput, config: FormulaConfig) {
+export function reviewRotation(input: ReviewInput, config: FormulaConfig, options?: { compactHud?: boolean }) {
   const { team, steps, rotationSettings: settings, totalSeconds } = input
   checkReviewTeam(team, config)
   const enemy = ENEMY_MAP.get(input.enemyId)
@@ -139,7 +139,7 @@ export function reviewRotation(input: ReviewInput, config: FormulaConfig) {
   if (!Array.isArray(steps) || !steps.length || steps.length > 1000) throw new Error('动作数量不合法')
   for (const [i, step] of steps.entries()) {
     const action = ACTION_MAP.get(step.actionId)
-    if (!action || action.characterId !== team[step.slot]?.characterId || !integerIn(step.slot, 0, 3) ||
+    if (!action || (action.id !== SWITCH_CHARACTER_ACTION_ID && action.characterId !== team[step.slot]?.characterId) || !integerIn(step.slot, 0, 3) ||
         typeof step.id !== 'string' || !step.id || seen.has(step.id) || !integerIn(step.startTick, 0, 36000) ||
         (i > 0 && step.startTick < steps[i - 1].startTick) ||
         step.timeBasis !== 'display' || step.durationTicksOverride !== undefined ||
@@ -158,7 +158,7 @@ export function reviewRotation(input: ReviewInput, config: FormulaConfig) {
     throw new Error('输入时长、计时方式和固定战斗窗口不一致')
   }
   const end = visualEndTickForBattleDuration(steps, config, ticks, settings.executionClock === true)
-  const timeline = replayRotation(team, steps, enemy, config, end, settings)
+  const timeline = replayRotation(team, steps, enemy, config, end, settings, undefined, options)
   const warning = timeline.warnings[0]
   const warningAt = warning && steps.findIndex(s => s.id === warning.stepId)
   let issue: { step?: number; message: string } | undefined

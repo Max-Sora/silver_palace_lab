@@ -1,9 +1,15 @@
+import type {Pulse,Part} from './localStudy'
 import {canonical} from './teamReview'
 import {readBlock} from './rosterBoard'
 import {shaText, isHash} from './presetCatalog'
 import engineWorkerUrl from 'virtual:engine-worker-url'
 
-type Job={promise:Promise<unknown>;abort:AbortController;done:boolean;owners:Set<symbol>}
+export const loadoutRules=typeof __LOADOUT_RULES__==='string'?__LOADOUT_RULES__:'development'
+type Listener=(event:Pulse)=>void
+type Job={promise:Promise<unknown>;abort:AbortController;done:boolean;owners:Map<symbol,Listener|undefined>}
+// Interrupts discard the worker. Only the last three partial studies can be resumed,
+// in this tab, with the exact same engine, gear pool, inventory and input.
+const partial=new Map<string,Part[]>()
 const cache=new Map<string,Job>()
 export const timing={hits:0,misses:0,public:0}
 let manifest:Promise<Record<string,string>>|undefined
@@ -14,7 +20,7 @@ async function lookup(key:string,signal:AbortSignal){
   }).then(async r=>{
    if(!r.ok)throw Error('无预计算')
    const m=await r.json()
-   if(m.rules!==__REVIEW_RULES__)throw Error('版本已过期')
+   if(m.rules!==__REVIEW_RULES__||m.loadout!==loadoutRules)throw Error('版本已过期')
    return m.refs
   }).catch(()=>{manifest=undefined;return {}})
   const id=(await manifest!)[key]
@@ -25,7 +31,7 @@ async function lookup(key:string,signal:AbortSignal){
  }catch{/* standalone packages can run without a catalog */}
 }
 // Isolated from optimizer/rotation jobs. Cancel only when the final subscriber leaves.
-function isolated<T>(type:string,payload:unknown,run:()=>T,signal:AbortSignal){
+function isolated<T>(type:string,payload:unknown,run:()=>T,signal:AbortSignal,progress:Listener){
  if(signal.aborted)throw signal.reason
  if(typeof Worker==='undefined')return run()
  return new Promise<T>((resolve,reject)=>{
@@ -35,6 +41,7 @@ function isolated<T>(type:string,payload:unknown,run:()=>T,signal:AbortSignal){
   signal.addEventListener('abort',stop,{once:true})
   w.onmessage=({data})=>{
    if(data.id!==1)return
+   if(data.progress){progress(data.progress);return}
    close()
    if(data.ok)resolve(data.result)
    else reject(Error(data.error))
@@ -48,13 +55,13 @@ export function cancelGear(owner:symbol){
   cache.delete(k);x.abort.abort()
  }
 }
-export function gearTask<T>(type:string,data:unknown,run:()=>T,owner=Symbol()){
+export function gearTask<T>(type:string,data:unknown,run:()=>T,owner=Symbol(),listen?:Listener){
  const payload=JSON.parse(JSON.stringify(data))
- const k=canonical([__REVIEW_RULES__,type,payload])
+ const k=canonical([__REVIEW_RULES__,loadoutRules,type,payload])
  const hit=cache.get(k)
- if(hit){timing.hits++;hit.owners.add(owner);cache.delete(k);cache.set(k,hit);return hit.promise as Promise<T>}
+ if(hit){timing.hits++;if(!hit.done)hit.owners.set(owner,listen);cache.delete(k);cache.set(k,hit);return hit.promise as Promise<T>}
  const abort=new AbortController()
- const job:Job={abort,done:false,owners:new Set([owner]),promise:Promise.resolve()}
+ const job:Job={abort,done:false,owners:new Map([[owner,listen]]),promise:Promise.resolve()}
  const task=(async()=>{
   const scope=(payload.request??payload).scope
   if(scope==='theory'&&!payload.rank&&type!=='mixed_gear'){
@@ -62,7 +69,19 @@ export function gearTask<T>(type:string,data:unknown,run:()=>T,owner=Symbol()){
    if(ready){timing.hits++;timing.public++;return ready as T}
   }
   timing.misses++
-  return isolated(type,payload,run,abort.signal)
+  if(type==='joint_study')payload.reuse=partial.get(k)
+  const result=await isolated(type,payload,run,abort.signal,event=>{
+   if(abort.signal.aborted)return
+   if(event.memo?.length){
+    const memo=partial.get(k)??[]
+    if(memo.length<24000)memo.push(...event.memo)
+    partial.delete(k);partial.set(k,memo)
+    if(partial.size>3)partial.delete(partial.keys().next().value!)
+   }
+   for(const listener of job.owners.values())listener?.(event)
+  })
+  partial.delete(k)
+  return result
  })().catch(e=>{if(cache.get(k)===job)cache.delete(k);throw e}).finally(()=>{
   job.done=true;job.owners.clear()
   for(const [key,item]of cache)if(cache.size>18&&item.done)cache.delete(key)

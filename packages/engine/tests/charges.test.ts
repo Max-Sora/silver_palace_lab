@@ -23,9 +23,9 @@ it.each([
   const config = { ...formula, includeHitstopInDuration: false,
     initialRotationResources: { '1009': { primary: 90 } } }
   const opener = id.includes('10092003') ? [
-    step('1009_10091011_BasicAttack'), step('1009_10091021_BasicAttack', 10),
+    step('1009_10091011_BasicAttack'), step('1009_10091021_BasicAttack', 6),
   ] : []
-  const start = 30
+  const start = opener.length ? 20 : 30
   const action = ACTION_MAP.get(id)!
   const duration = getEffectiveDurationTicks(action, config)
   const axis = [...opener, step(id, start)].map((row) => ({ ...row, timeBasis: 'display' as const }))
@@ -136,7 +136,7 @@ it('keeps natural sugar recovery through Cynthia’s leaps and can refill for an
     step('1505_15051011_BasicAttack', 95),
     step('1505_15051021_BasicAttack', 99),
     step('1505_15051031_BasicAttack', 104),
-    step('1505_15051041_BasicAttack', 110),
+    step('1505_15051041_BasicAttack', 111),
     step(candyBomb, 254),
   ]
   const replay = simulateTimeline(team, steps, enemy, formula)

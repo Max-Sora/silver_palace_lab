@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { decimal, resultDps } from '../storage/gearDisplay'
 import { computed, ref } from 'vue'
 import { computeTeamCatalystPower, computeTeamInvestmentCost } from '@sp-lab/engine'
 import { useLabStore } from '../composables/useLabStore'
@@ -37,7 +38,7 @@ const shorthandRotationText = computed(() => {
     (g) => `[${g.charShort}]${g.actions.map((a) => `${a.short}${a.hasRes ? '⚡' : ''}`).join('·')}`,
   )
   const names = squadCards.value.map((c) => c.ch?.name).filter(Boolean).join('/')
-  return `【白银之城排轴】${names} | ${store.enemy.value.name} | 轴长 ${store.timelineResult.value.totalSeconds}s | 期望DPS ${store.timelineResult.value.dps.toLocaleString()} | ${invCost.value.goldCost}金\n${segs.join(' → ')}`
+  return `【白银之城排轴】${names} | ${store.enemy.value.name} | 轴长 ${store.timelineResult.value.totalSeconds}s | 期望DPS ${decimal(resultDps(store.timelineResult.value))} | ${invCost.value.goldCost}金\n${segs.join(' → ')}`
 })
 
 async function copyShorthand() {
@@ -232,7 +233,7 @@ async function downloadPng() {
 
     // Key Combat KPIs on right side of Header
     const kpis = [
-      { label: '期望 DPS', val: store.timelineResult.value.dps.toLocaleString(), hi: '#2563eb' },
+      { label: '期望 DPS', val: decimal(resultDps(store.timelineResult.value)), hi: '#2563eb' },
       { label: '轴长', val: `${store.timelineResult.value.totalSeconds}s`, hi: textMain },
       { label: '全轴总伤', val: store.timelineResult.value.totalDamage.toLocaleString(), hi: textMain },
       {
@@ -570,7 +571,7 @@ async function downloadPng() {
           <div class="pv-kpi-row">
             <div class="pv-kpi">
               <span>期望 DPS</span>
-              <strong style="color: var(--accent)">{{ store.timelineResult.value.dps.toLocaleString() }}</strong>
+              <strong style="color: var(--accent)">{{ decimal(resultDps(store.timelineResult.value)) }}</strong>
             </div>
             <div class="pv-kpi">
               <span>轴长</span>

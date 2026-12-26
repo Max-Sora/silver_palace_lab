@@ -3,7 +3,7 @@ import {
   ACTION_MAP, ACTIONS_BY_CHAR, CHARACTERS, ENEMY_MAP, canScheduleCatalogAction, canStartCatalogAction, compareCatalogInsertions, createDefaultFormulaConfig,
   createDefaultMemberBuild, getAllowedForegroundActionsFromTimeline, getComboActionDurationTicks, getEffectiveDurationTicks, getDefaultEnemy,
   getCharacterCatalogComboGuides, getCharacterComboGuides, getCharacterSingleActionGuides, getForegroundReleaseTicks, getHudStateAtTick, previewCharacterCombo, replayRotation, simulateTimeline,
-  prepareInsertionTick, searchTeamRotations,
+  prepareInsertionTick, searchTeamRotations, trunc4,
 } from '../src'
 import type { RotationStep, StrategySimulationResult } from '../src'
 import { resolveHitFlat } from '../src/executionDamage'
@@ -11,6 +11,14 @@ import { ALF_CONTINUOUS_SHOT, ALF_SLIDE, ALF_SLIDE_DODGE, ALF_SLIDE_SWITCH } fro
 
 const enemy = getDefaultEnemy()
 const formula = createDefaultFormulaConfig()
+
+it.each(['1011_10112011_ChargeAttack', '1014_1014400101_burst_SelfSkill'])(
+  'publishes the unresolved action %s in the catalog without inviting automatic scheduling', (id) => {
+    const action = ACTION_MAP.get(id)!
+    expect(canScheduleCatalogAction(action)).toBe(false)
+    expect(getCharacterSingleActionGuides(action.characterId).find((guide) => guide.id === id)?.manual).toBe(true)
+  },
+)
 
 it('lets Ashley restart the burst normals after A4 without an opening sweep', () => {
   const guide = getCharacterComboGuides('1501').find(({ name }) => name === '淬火普攻接强化重击')!
@@ -384,6 +392,20 @@ it('replays the same complete route for the collapsed card and its expanded pref
   const summary = previewCharacterCombo(guide, member, enemy, formula, { fullOnly: true })
   expect(expanded.prefixes).toHaveLength(guide.actions.length)
   expect(summary.prefixes).toEqual(expanded.prefixes.slice(-1))
+})
+
+it('previews effective skill levels above the base training cap without equipping a revelation', () => {
+  const action = ACTION_MAP.get('1501_15011011_BasicAttack')!
+  const guide = { id: action.id, name: action.name, actions: [action] }
+  const member = { ...createDefaultMemberBuild(0, '1501'), motiveId: null, suitId: null,
+    revelationId: null, enableTalents: false }
+  const basicAttack = (effectiveSkillLevel?: number) =>
+    previewCharacterCombo(guide, member, enemy, formula, { effectiveSkillLevel }).prefixes[0].timing[0]
+  const base = basicAttack()
+  const boosted = basicAttack(16)
+  expect(base.multiplierPerSecond * base.seconds).toBeCloseTo(trunc4(action.scalesLv1To20[9]), 10)
+  expect(boosted.multiplierPerSecond * boosted.seconds).toBeCloseTo(trunc4(action.scalesLv1To20[15]), 10)
+  expect(boosted.resonancePerSecond).toBeGreaterThan(base.resonancePerSecond)
 })
 
 it('uses the public newcomer hit counts and checks their portraits and rotation entries', () => {

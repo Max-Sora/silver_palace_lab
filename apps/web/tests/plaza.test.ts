@@ -1,7 +1,7 @@
 import { expect, test, vi } from 'vitest'
 import { loadPublicPage, upload, uploadData } from '../src/storage/onlinePlaza'
 import { ACTIONS_BY_CHAR, alignCoaxialSwitches, createDefaultFormulaConfig, createDefaultTeam, getDefaultEnemy } from '@sp-lab/engine'
-import { createToyShortShareLink, encodeShareCode, encodeToyShareCode, decodeShareCode, decodeRotationShare, shareLink, toyRotationTitle } from '../src/storage/shareCode'
+import { ShareReplayError, createToyShortShareLink, encodeShareCode, encodeToyShareCode, decodeShareCode, decodeRotationShare, shareLink, toyRotationTitle } from '../src/storage/shareCode'
 import { shareKeyFromLocation, structuredToySharing, toyShareLink } from '../src/storage/shareLocation'
 import { curatedRotations } from '../src/storage/plazaPreview'
 import retired from '../../plaza-seeds/retired.json'
@@ -127,14 +127,16 @@ test('sends the confirmed public fields and links updates without sharing local 
 
 test('reads anonymous pages without credentials and replays compatible entries', async () => {
   const row = { ...zeroGoldRotation, dps: -1, authorName: '作者', description: '简介', tags: ['破韧爆发'] }
-  const fetcher = vi.fn(async () => Response.json({ items: [{ ...row, steps: [] }, row], before: 25 }))
+  const good = {...row, ...plan, rotationSettings:{mode:'single'}, authorName: row.authorName, description:row.description}
+  const verified = await decodeShareCode(await encodeShareCode(plan,good.authorName),config)
+  const fetcher = vi.fn(async () => Response.json({ items: [{ ...row, steps: [] }, row, good], before: 25 }))
   vi.stubGlobal('fetch', fetcher)
   try {
     const page = await loadPublicPage(config, 50)
     expect(fetcher).toHaveBeenCalledWith('https://amicbeam.fun/silver-palace/plaza.json?before=50',
       expect.objectContaining({ credentials: 'omit', headers: {}, method: 'GET' }))
-    expect(page).toMatchObject({ before: 25, skipped: 1, items: [{
-      dps: 4945, authorName: '作者', description: '简介', tags: ['破韧爆发'],
+    expect(page).toMatchObject({ before: 25, skipped: 2, items: [{
+      dps: verified.dps, authorName: '作者', description: '简介', tags: ['破韧爆发'],
     }] })
   } finally {
     vi.unstubAllGlobals()
@@ -155,17 +157,30 @@ test('reads a self-hosted public feed anonymously with the pagination cursor', a
   }
 })
 
-test('preserves the zero-gold detective share with the 0.5s switch cooldown', async () => {
-  const seed = zeroGoldRotation
+test('keeps all 38 historical inputs for editing but rejects a partial zero-gold score on the new clock',async()=>{
+  const seed=zeroGoldRotation
   expect(seed.steps).toHaveLength(38)
-  const copy = await decodeShareCode(await encodeShareCode(seed, seed.authorName), config)
-  expect(copy).toMatchObject({
-    title: '0金主角配队', enemyId: 'boss_cinderella_9001', goldCost: 0,
-    totalSeconds: 44.8, totalDamage: 221533, dps: 4945,
-    team: seed.team, rotationSettings: { ...seed.rotationSettings, executionClock: true },
-  })
-  expect(copy.steps).toEqual(alignCoaxialSwitches(seed.steps, config, seed.team[0].slot).steps)
-  expect(copy.steps.find(({ id }) => id === 'search_13')?.startTick).toBe(166)
-  const sharedAgain = await decodeShareCode(await encodeShareCode(copy, copy.authorName), config)
-  expect(sharedAgain).toMatchObject({ totalSeconds: copy.totalSeconds, totalDamage: copy.totalDamage, dps: copy.dps })
+  const code=await encodeShareCode(seed,seed.authorName)
+  const original=await decodeShareCode(code,config).catch(e=>e)
+  expect(original).toBeInstanceOf(ShareReplayError)
+  expect(original.message).toContain('9.3 秒')
+  expect(original.message).toContain('需在前置动作后衔接')
+  expect(original.draft).toMatchObject({team:seed.team,steps:seed.steps,rotationSettings:seed.rotationSettings})
+  expect(original.draft).not.toHaveProperty('dps')
+  const {steps}=alignCoaxialSwitches(original.draft.steps,config,seed.team[0].slot)
+  expect(steps.find(s=>s.id==='search_13')?.startTick).toBe(166)
+  await expect(decodeShareCode(await encodeShareCode(original.draft,seed.authorName),config)).rejects.toThrow(original.message)
+})
+
+test('uses the actions for a legacy duration, preserving separate fixed-window semantics', async()=>{
+  const a=await decodeShareCode(await encodeShareCode({...plan,totalSeconds:0},''),config)
+  const b=await decodeShareCode(await encodeShareCode({...plan,totalSeconds:300},''),config)
+  expect(b.totalSeconds).toBeLessThan(10)
+  expect(b).toMatchObject({totalSeconds:a.totalSeconds,totalDamage:a.totalDamage,dps:a.dps})
+  const c=await decodeShareCode(await encodeShareCode({...plan,totalSeconds:60,
+    rotationSettings:{mode:'single',battleWindowTicks:600,executionClock:true},
+    steps:plan.steps.map(s=>({...s,timeBasis:'display' as const}))},''),config)
+  expect(c.totalSeconds).toBe(60)
+  const copy=await decodeShareCode(await encodeShareCode(c,c.authorName),config)
+  expect(copy).toMatchObject({totalSeconds:c.totalSeconds,totalDamage:c.totalDamage,dps:c.dps,steps:c.steps,team:c.team})
 })

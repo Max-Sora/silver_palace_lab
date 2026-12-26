@@ -3,7 +3,7 @@ import { CHARACTER_MAP, ACTIONS_BY_CHAR, fixedWindow } from '@sp-lab/engine'
 import { inspectPlan, keyMaterial } from '../src/storage/teamReview'
 import {
   type Catalog, type Preset, clearQuery, initialQuery, matchesPreset, slicePage, shaText,
-  validateCatalog, getOriginal, verifyPreset, publicFactoryCatalog, readCatalogJson,
+  validateCatalog, linkedHistory, getOriginal, verifyPreset, publicFactoryCatalog, readCatalogJson,
 } from '../src/storage/presetCatalog'
 import { decodeShareCode, encodeShareCode } from '../src/storage/shareCode'
 import { example, config } from './pilot.fixture'
@@ -32,6 +32,17 @@ test('unique entries may reference identical inputs, duplicate ids and stale rul
   expect(publicFactoryCatalog(c,rules)).toBe(c)
   expect(() => publicFactoryCatalog({...c,entries:[{...p,archive:'a'.repeat(64)}]},rules)).toThrow(/原生示例/)
   expect(() => publicFactoryCatalog({...c,entries:[{...p,row:{...p.row,source:'个人'}}]},rules)).toThrow()
+})
+test('history uses the published references in the selected group only and deduplicates original files', async () => {
+  const {p} = await sample()
+  const source = 'ab'.repeat(32)
+  const published = {...p, archive:source}
+  const entries = [p, {...p,archive:'../private'}, {...p,group:'b',archive:'f'.repeat(64)},
+    published,{...published,id:'second',title:'alternate'}]
+  const rows = linkedHistory(entries,'a')
+  expect(rows).toHaveLength(1)
+  expect(rows[0]).toMatchObject({raw:source,linked:p.id,title:p.title,dps:[],steps:[],members:p.row.members})
+  expect(linkedHistory(entries,'missing')).toEqual([])
 })
 test('filters apply before pagination, all durations includes fractional windows', async () => {
   const {p} = await sample()

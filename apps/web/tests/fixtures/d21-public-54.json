@@ -1,0 +1,1075 @@
+{
+ "publicId": "728f6e90102f695314df64d091b355458083b909d40bb44755941e322e380452",
+ "source": "66f701bd86e89a0f458c81dedee8e37a1b79aaf9936b36c2515d5334c7163506",
+ "formerRules": "ffb4b6a0930fa47b320a99a3b4407143d68b1538aa0b695f78047b937e625688",
+ "driver": 1,
+ "input": {
+  "enemyId": "standard_boss_80",
+  "rotationSettings": {
+   "battleWindowTicks": 600,
+   "executionClock": true,
+   "mode": "single",
+   "startResources": {
+    "1001": {
+     "reactor": 0,
+     "ultimate": 120
+    },
+    "1013": {
+     "reactor": 0,
+     "ultimate": 100
+    },
+    "1502": {
+     "reactor": 0,
+     "ultimate": 100
+    },
+    "1507": {
+     "reactor": 0,
+     "ultimate": 100
+    }
+   }
+  },
+  "steps": [
+   {
+    "slot": 0,
+    "id": "w0",
+    "timeBasis": "display",
+    "startTick": 0,
+    "actionId": "1013_10134001_Ultimate"
+   },
+   {
+    "slot": 2,
+    "id": "w1",
+    "timeBasis": "display",
+    "startTick": 0,
+    "actionId": "1502_15023001_Ultimate"
+   },
+   {
+    "slot": 3,
+    "id": "w2",
+    "timeBasis": "display",
+    "startTick": 0,
+    "actionId": "1507_15073001_Ultimate"
+   },
+   {
+    "slot": 1,
+    "id": "w3",
+    "timeBasis": "display",
+    "startTick": 0,
+    "actionId": "1001_10013001_Ultimate"
+   },
+   {
+    "slot": 1,
+    "id": "w4",
+    "timeBasis": "display",
+    "startTick": 0,
+    "actionId": "1001_10011011_BasicAttack"
+   },
+   {
+    "slot": 1,
+    "id": "w5",
+    "timeBasis": "display",
+    "startTick": 6,
+    "actionId": "1001_10011021_BasicAttack"
+   },
+   {
+    "slot": 1,
+    "id": "w6",
+    "timeBasis": "display",
+    "startTick": 13,
+    "actionId": "1001_10011031_BasicAttack"
+   },
+   {
+    "slot": 1,
+    "id": "w7",
+    "timeBasis": "display",
+    "startTick": 20,
+    "actionId": "1001_10011041_BasicAttack"
+   },
+   {
+    "slot": 1,
+    "id": "w8",
+    "timeBasis": "display",
+    "startTick": 33,
+    "actionId": "1001_10011081_SelfSkill"
+   },
+   {
+    "slot": 1,
+    "id": "w9",
+    "timeBasis": "display",
+    "startTick": 47,
+    "actionId": "1001_10011071_SelfSkill"
+   },
+   {
+    "slot": 1,
+    "id": "w10",
+    "timeBasis": "display",
+    "startTick": 57,
+    "actionId": "1001_10012002_ChargeAttack"
+   },
+   {
+    "slot": 1,
+    "id": "w11",
+    "timeBasis": "display",
+    "startTick": 82,
+    "actionId": "1001_10011051_BasicAttack"
+   },
+   {
+    "slot": 1,
+    "id": "w12",
+    "timeBasis": "display",
+    "startTick": 90,
+    "actionId": "1001_10011061_SelfSkill"
+   },
+   {
+    "slot": 1,
+    "id": "w13",
+    "timeBasis": "display",
+    "startTick": 98,
+    "actionId": "1001_10011071_SelfSkill"
+   },
+   {
+    "slot": 1,
+    "id": "w14",
+    "timeBasis": "display",
+    "startTick": 108,
+    "actionId": "1001_10012002_ChargeAttack"
+   },
+   {
+    "slot": 1,
+    "id": "w15",
+    "timeBasis": "display",
+    "startTick": 133,
+    "actionId": "1001_10014001_SelfSkill"
+   },
+   {
+    "slot": 1,
+    "id": "w16",
+    "timeBasis": "display",
+    "startTick": 157,
+    "actionId": "1001_10011051_BasicAttack"
+   },
+   {
+    "slot": 1,
+    "id": "w17",
+    "timeBasis": "display",
+    "startTick": 165,
+    "actionId": "1001_10011061_SelfSkill"
+   },
+   {
+    "slot": 1,
+    "id": "w18",
+    "timeBasis": "display",
+    "startTick": 173,
+    "actionId": "1001_10011071_SelfSkill"
+   },
+   {
+    "slot": 1,
+    "id": "w19",
+    "timeBasis": "display",
+    "startTick": 183,
+    "actionId": "1001_10012002_ChargeAttack"
+   },
+   {
+    "slot": 1,
+    "id": "w20",
+    "timeBasis": "display",
+    "startTick": 208,
+    "actionId": "1001_10011051_BasicAttack"
+   },
+   {
+    "slot": 1,
+    "id": "w21",
+    "timeBasis": "display",
+    "startTick": 216,
+    "actionId": "1001_10011061_SelfSkill"
+   },
+   {
+    "slot": 1,
+    "id": "w22",
+    "timeBasis": "display",
+    "startTick": 224,
+    "actionId": "1001_10011071_SelfSkill"
+   },
+   {
+    "slot": 1,
+    "id": "w23",
+    "timeBasis": "display",
+    "startTick": 234,
+    "actionId": "1001_10012002_ChargeAttack"
+   },
+   {
+    "slot": 1,
+    "id": "w24",
+    "timeBasis": "display",
+    "startTick": 259,
+    "actionId": "1001_10014001_SelfSkill"
+   },
+   {
+    "slot": 1,
+    "id": "w25",
+    "timeBasis": "display",
+    "startTick": 283,
+    "actionId": "1001_10011011_BasicAttack"
+   },
+   {
+    "slot": 1,
+    "id": "w26",
+    "timeBasis": "display",
+    "startTick": 289,
+    "actionId": "1001_10011051_BasicAttack"
+   },
+   {
+    "slot": 1,
+    "id": "w27",
+    "timeBasis": "display",
+    "startTick": 297,
+    "actionId": "1001_10011061_SelfSkill"
+   },
+   {
+    "slot": 1,
+    "id": "w28",
+    "timeBasis": "display",
+    "startTick": 305,
+    "actionId": "1001_10011071_SelfSkill"
+   },
+   {
+    "slot": 1,
+    "id": "w29",
+    "timeBasis": "display",
+    "startTick": 315,
+    "actionId": "1001_10012002_ChargeAttack"
+   },
+   {
+    "slot": 0,
+    "id": "w30",
+    "timeBasis": "display",
+    "startTick": 317,
+    "actionId": "1013_10132101_ChainSkill"
+   },
+   {
+    "slot": 0,
+    "id": "w31",
+    "timeBasis": "display",
+    "startTick": 341,
+    "actionId": "1013_10133002_SelfSkill"
+   },
+   {
+    "slot": 1,
+    "id": "w32",
+    "timeBasis": "display",
+    "startTick": 343,
+    "actionId": "1001_10017001_ChainSkill"
+   },
+   {
+    "slot": 1,
+    "id": "w33",
+    "timeBasis": "display",
+    "startTick": 362,
+    "actionId": "1001_10013001_Ultimate"
+   },
+   {
+    "slot": 1,
+    "id": "w34",
+    "timeBasis": "display",
+    "startTick": 362,
+    "actionId": "1001_10012102_ChargeAttack"
+   },
+   {
+    "slot": 1,
+    "id": "w35",
+    "timeBasis": "display",
+    "startTick": 394,
+    "actionId": "1001_10011051_BasicAttack"
+   },
+   {
+    "slot": 1,
+    "id": "w36",
+    "timeBasis": "display",
+    "startTick": 402,
+    "actionId": "1001_10011061_SelfSkill"
+   },
+   {
+    "slot": 1,
+    "id": "w37",
+    "timeBasis": "display",
+    "startTick": 410,
+    "actionId": "1001_10011071_SelfSkill"
+   },
+   {
+    "slot": 1,
+    "id": "w38",
+    "timeBasis": "display",
+    "startTick": 420,
+    "actionId": "1001_10012002_ChargeAttack"
+   },
+   {
+    "slot": 1,
+    "id": "w39",
+    "timeBasis": "display",
+    "startTick": 445,
+    "actionId": "1001_10014001_SelfSkill"
+   },
+   {
+    "slot": 1,
+    "id": "w40",
+    "timeBasis": "display",
+    "startTick": 469,
+    "actionId": "1001_10011011_BasicAttack"
+   },
+   {
+    "slot": 1,
+    "id": "w41",
+    "timeBasis": "display",
+    "startTick": 475,
+    "actionId": "1001_10011051_BasicAttack"
+   },
+   {
+    "slot": 1,
+    "id": "w42",
+    "timeBasis": "display",
+    "startTick": 483,
+    "actionId": "1001_10011061_SelfSkill"
+   },
+   {
+    "slot": 1,
+    "id": "w43",
+    "timeBasis": "display",
+    "startTick": 491,
+    "actionId": "1001_10011071_SelfSkill"
+   },
+   {
+    "slot": 1,
+    "id": "w44",
+    "timeBasis": "display",
+    "startTick": 501,
+    "actionId": "1001_10012002_ChargeAttack"
+   },
+   {
+    "slot": 1,
+    "id": "w45",
+    "timeBasis": "display",
+    "startTick": 526,
+    "actionId": "1001_10011011_BasicAttack"
+   },
+   {
+    "slot": 1,
+    "id": "w46",
+    "timeBasis": "display",
+    "startTick": 532,
+    "actionId": "1001_10011051_BasicAttack"
+   },
+   {
+    "slot": 1,
+    "id": "w47",
+    "timeBasis": "display",
+    "startTick": 540,
+    "actionId": "1001_10011061_SelfSkill"
+   },
+   {
+    "slot": 1,
+    "id": "w48",
+    "timeBasis": "display",
+    "startTick": 548,
+    "actionId": "1001_10011071_SelfSkill"
+   },
+   {
+    "slot": 0,
+    "id": "w49",
+    "timeBasis": "display",
+    "startTick": 550,
+    "actionId": "1013_10132101_ChainSkill"
+   },
+   {
+    "slot": 1,
+    "id": "w50",
+    "timeBasis": "display",
+    "startTick": 558,
+    "actionId": "1001_10014001_SelfSkill"
+   },
+   {
+    "slot": 1,
+    "id": "w51",
+    "timeBasis": "display",
+    "startTick": 582,
+    "actionId": "1001_10015001_Execution"
+   },
+   {
+    "slot": 2,
+    "id": "w52",
+    "timeBasis": "display",
+    "startTick": 604,
+    "actionId": "1502_15021011_BasicAttack"
+   },
+   {
+    "slot": 1,
+    "id": "w53",
+    "timeBasis": "display",
+    "startTick": 609,
+    "actionId": "1001_10011051_BasicAttack"
+   }
+  ],
+  "team": [
+   {
+    "catalystIds": [],
+    "characterId": "1013",
+    "constellation": 0,
+    "enableTalents": true,
+    "gearIds": [
+     "71705151",
+     "71705152",
+     "71705153",
+     "71705154"
+    ],
+    "gearRefinements": {
+     "副武器": 0,
+     "头部": 0,
+     "项链": 0,
+     "饰品": 0
+    },
+    "level": 80,
+    "motiveId": "12042005",
+    "motiveLevel": 80,
+    "motiveRefinement": 1,
+    "revelationId": "72705135",
+    "revelationResearch": [
+     {
+      "id": "atkPct",
+      "level": 0
+     },
+     {
+      "id": "critRate",
+      "level": 0
+     },
+     {
+      "id": "critDmg",
+      "level": 0
+     },
+     {
+      "id": "ultimateLevel",
+      "level": 1
+     }
+    ],
+    "revelationStudyLevels": [
+     5,
+     5,
+     5
+    ],
+    "skillLevels": {
+     "basic": 10,
+     "chain": 10,
+     "skill": 10,
+     "ultimate": 10
+    },
+    "slot": 0,
+    "suitId": "15",
+    "suitPieceCount": 4,
+    "talentNodeIds": [
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17
+    ]
+   },
+   {
+    "catalystIds": [],
+    "characterId": "1001",
+    "constellation": 2,
+    "enableTalents": true,
+    "gearIds": [
+     "71705021",
+     "71705022",
+     "71705023",
+     "71705024"
+    ],
+    "gearRefinements": {
+     "副武器": 0,
+     "头部": 0,
+     "项链": 0,
+     "饰品": 0
+    },
+    "level": 80,
+    "motiveId": "12051001",
+    "motiveLevel": 80,
+    "motiveRefinement": 1,
+    "revelationId": "72705135",
+    "revelationResearch": [
+     {
+      "id": "atkPct",
+      "level": 0
+     },
+     {
+      "id": "critRate",
+      "level": 0
+     },
+     {
+      "id": "critDmg",
+      "level": 0
+     },
+     {
+      "id": "skillLevel",
+      "level": 1
+     }
+    ],
+    "revelationStudyLevels": [
+     5,
+     5,
+     5
+    ],
+    "skillLevels": {
+     "basic": 10,
+     "chain": 10,
+     "skill": 10,
+     "ultimate": 10
+    },
+    "slot": 1,
+    "suitId": "2",
+    "suitPieceCount": 4,
+    "talentNodeIds": [
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17
+    ]
+   },
+   {
+    "catalystIds": [],
+    "characterId": "1502",
+    "constellation": 0,
+    "enableTalents": true,
+    "gearIds": [
+     "71705151",
+     "71705152",
+     "71705153",
+     "71705154"
+    ],
+    "gearRefinements": {
+     "副武器": 0,
+     "头部": 0,
+     "项链": 0,
+     "饰品": 0
+    },
+    "level": 80,
+    "motiveId": "12042006",
+    "motiveLevel": 80,
+    "motiveRefinement": 1,
+    "revelationId": "72805175",
+    "revelationResearch": [
+     {
+      "id": "atkPct",
+      "level": 0
+     },
+     {
+      "id": "critRate",
+      "level": 0
+     },
+     {
+      "id": "critDmg",
+      "level": 0
+     },
+     {
+      "id": "chainLevel",
+      "level": 1
+     }
+    ],
+    "revelationStudyLevels": [
+     5,
+     5,
+     5
+    ],
+    "skillLevels": {
+     "basic": 10,
+     "chain": 10,
+     "skill": 10,
+     "ultimate": 10
+    },
+    "slot": 2,
+    "suitId": "15",
+    "suitPieceCount": 4,
+    "talentNodeIds": [
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17
+    ]
+   },
+   {
+    "catalystIds": [],
+    "characterId": "1507",
+    "constellation": 0,
+    "enableTalents": true,
+    "gearIds": [
+     "71705061",
+     "71705062",
+     "71705063",
+     "71705064"
+    ],
+    "gearRefinements": {
+     "副武器": 0,
+     "头部": 0,
+     "项链": 0,
+     "饰品": 0
+    },
+    "level": 80,
+    "motiveId": "12044001",
+    "motiveLevel": 80,
+    "motiveRefinement": 1,
+    "revelationId": "72705145",
+    "revelationResearch": [
+     {
+      "id": "atkPct",
+      "level": 0
+     },
+     {
+      "id": "critRate",
+      "level": 0
+     },
+     {
+      "id": "critDmg",
+      "level": 0
+     },
+     {
+      "id": "ultimateLevel",
+      "level": 1
+     }
+    ],
+    "revelationStudyLevels": [
+     5,
+     5,
+     5
+    ],
+    "skillLevels": {
+     "basic": 10,
+     "chain": 10,
+     "skill": 10,
+     "ultimate": 10
+    },
+    "slot": 3,
+    "suitId": "6",
+    "suitPieceCount": 4,
+    "talentNodeIds": [
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16,
+     17
+    ]
+   }
+  ],
+  "totalSeconds": 60
+ },
+ "archivedSteps": [
+  {
+   "slot": 0,
+   "id": "w0",
+   "timeBasis": "display",
+   "startTick": 0,
+   "actionId": "1013_10134001_Ultimate"
+  },
+  {
+   "slot": 2,
+   "id": "w1",
+   "timeBasis": "display",
+   "startTick": 0,
+   "actionId": "1502_15023001_Ultimate"
+  },
+  {
+   "slot": 3,
+   "id": "w2",
+   "timeBasis": "display",
+   "startTick": 0,
+   "actionId": "1507_15073001_Ultimate"
+  },
+  {
+   "slot": 1,
+   "id": "w3",
+   "timeBasis": "display",
+   "startTick": 0,
+   "actionId": "1001_10013001_Ultimate"
+  },
+  {
+   "slot": 1,
+   "id": "w4",
+   "timeBasis": "display",
+   "startTick": 0,
+   "actionId": "1001_10011011_BasicAttack"
+  },
+  {
+   "slot": 1,
+   "id": "w5",
+   "timeBasis": "display",
+   "startTick": 5,
+   "actionId": "1001_10011021_BasicAttack"
+  },
+  {
+   "slot": 1,
+   "id": "w6",
+   "timeBasis": "display",
+   "startTick": 12,
+   "actionId": "1001_10011031_BasicAttack"
+  },
+  {
+   "slot": 1,
+   "id": "w7",
+   "timeBasis": "display",
+   "startTick": 19,
+   "actionId": "1001_10011041_BasicAttack"
+  },
+  {
+   "slot": 1,
+   "id": "w8",
+   "timeBasis": "display",
+   "startTick": 31,
+   "actionId": "1001_10011081_SelfSkill"
+  },
+  {
+   "slot": 1,
+   "id": "w9",
+   "timeBasis": "display",
+   "startTick": 50,
+   "actionId": "1001_10011071_SelfSkill"
+  },
+  {
+   "slot": 1,
+   "id": "w10",
+   "timeBasis": "display",
+   "startTick": 61,
+   "actionId": "1001_10012002_ChargeAttack"
+  },
+  {
+   "slot": 1,
+   "id": "w11",
+   "timeBasis": "display",
+   "startTick": 86,
+   "actionId": "1001_10011051_BasicAttack"
+  },
+  {
+   "slot": 1,
+   "id": "w12",
+   "timeBasis": "display",
+   "startTick": 94,
+   "actionId": "1001_10011061_SelfSkill"
+  },
+  {
+   "slot": 1,
+   "id": "w13",
+   "timeBasis": "display",
+   "startTick": 102,
+   "actionId": "1001_10011071_SelfSkill"
+  },
+  {
+   "slot": 1,
+   "id": "w14",
+   "timeBasis": "display",
+   "startTick": 113,
+   "actionId": "1001_10012002_ChargeAttack"
+  },
+  {
+   "slot": 1,
+   "id": "w15",
+   "timeBasis": "display",
+   "startTick": 138,
+   "actionId": "1001_10014001_SelfSkill"
+  },
+  {
+   "slot": 1,
+   "id": "w16",
+   "timeBasis": "display",
+   "startTick": 162,
+   "actionId": "1001_10011051_BasicAttack"
+  },
+  {
+   "slot": 1,
+   "id": "w17",
+   "timeBasis": "display",
+   "startTick": 170,
+   "actionId": "1001_10011061_SelfSkill"
+  },
+  {
+   "slot": 1,
+   "id": "w18",
+   "timeBasis": "display",
+   "startTick": 178,
+   "actionId": "1001_10011071_SelfSkill"
+  },
+  {
+   "slot": 1,
+   "id": "w19",
+   "timeBasis": "display",
+   "startTick": 189,
+   "actionId": "1001_10012002_ChargeAttack"
+  },
+  {
+   "slot": 1,
+   "id": "w20",
+   "timeBasis": "display",
+   "startTick": 214,
+   "actionId": "1001_10011051_BasicAttack"
+  },
+  {
+   "slot": 1,
+   "id": "w21",
+   "timeBasis": "display",
+   "startTick": 222,
+   "actionId": "1001_10011061_SelfSkill"
+  },
+  {
+   "slot": 1,
+   "id": "w22",
+   "timeBasis": "display",
+   "startTick": 230,
+   "actionId": "1001_10011071_SelfSkill"
+  },
+  {
+   "slot": 1,
+   "id": "w23",
+   "timeBasis": "display",
+   "startTick": 241,
+   "actionId": "1001_10012002_ChargeAttack"
+  },
+  {
+   "slot": 1,
+   "id": "w24",
+   "timeBasis": "display",
+   "startTick": 266,
+   "actionId": "1001_10014001_SelfSkill"
+  },
+  {
+   "slot": 1,
+   "id": "w25",
+   "timeBasis": "display",
+   "startTick": 290,
+   "actionId": "1001_10011011_BasicAttack"
+  },
+  {
+   "slot": 1,
+   "id": "w26",
+   "timeBasis": "display",
+   "startTick": 295,
+   "actionId": "1001_10011051_BasicAttack"
+  },
+  {
+   "slot": 1,
+   "id": "w27",
+   "timeBasis": "display",
+   "startTick": 303,
+   "actionId": "1001_10011061_SelfSkill"
+  },
+  {
+   "slot": 1,
+   "id": "w28",
+   "timeBasis": "display",
+   "startTick": 311,
+   "actionId": "1001_10011071_SelfSkill"
+  },
+  {
+   "slot": 1,
+   "id": "w29",
+   "timeBasis": "display",
+   "startTick": 322,
+   "actionId": "1001_10012002_ChargeAttack"
+  },
+  {
+   "slot": 0,
+   "id": "w30",
+   "timeBasis": "display",
+   "startTick": 324,
+   "actionId": "1013_10132101_ChainSkill"
+  },
+  {
+   "slot": 0,
+   "id": "w31",
+   "timeBasis": "display",
+   "startTick": 339,
+   "actionId": "1013_10133002_SelfSkill"
+  },
+  {
+   "slot": 1,
+   "id": "w32",
+   "timeBasis": "display",
+   "startTick": 347,
+   "actionId": "1001_10017001_ChainSkill"
+  },
+  {
+   "slot": 1,
+   "id": "w33",
+   "timeBasis": "display",
+   "startTick": 366,
+   "actionId": "1001_10013001_Ultimate"
+  },
+  {
+   "slot": 1,
+   "id": "w34",
+   "timeBasis": "display",
+   "startTick": 366,
+   "actionId": "1001_10012102_ChargeAttack"
+  },
+  {
+   "slot": 1,
+   "id": "w35",
+   "timeBasis": "display",
+   "startTick": 398,
+   "actionId": "1001_10011051_BasicAttack"
+  },
+  {
+   "slot": 1,
+   "id": "w36",
+   "timeBasis": "display",
+   "startTick": 406,
+   "actionId": "1001_10011061_SelfSkill"
+  },
+  {
+   "slot": 1,
+   "id": "w37",
+   "timeBasis": "display",
+   "startTick": 414,
+   "actionId": "1001_10011071_SelfSkill"
+  },
+  {
+   "slot": 1,
+   "id": "w38",
+   "timeBasis": "display",
+   "startTick": 425,
+   "actionId": "1001_10012002_ChargeAttack"
+  },
+  {
+   "slot": 1,
+   "id": "w39",
+   "timeBasis": "display",
+   "startTick": 450,
+   "actionId": "1001_10014001_SelfSkill"
+  },
+  {
+   "slot": 1,
+   "id": "w40",
+   "timeBasis": "display",
+   "startTick": 474,
+   "actionId": "1001_10011011_BasicAttack"
+  },
+  {
+   "slot": 1,
+   "id": "w41",
+   "timeBasis": "display",
+   "startTick": 479,
+   "actionId": "1001_10011051_BasicAttack"
+  },
+  {
+   "slot": 1,
+   "id": "w42",
+   "timeBasis": "display",
+   "startTick": 487,
+   "actionId": "1001_10011061_SelfSkill"
+  },
+  {
+   "slot": 1,
+   "id": "w43",
+   "timeBasis": "display",
+   "startTick": 495,
+   "actionId": "1001_10011071_SelfSkill"
+  },
+  {
+   "slot": 1,
+   "id": "w44",
+   "timeBasis": "display",
+   "startTick": 506,
+   "actionId": "1001_10012002_ChargeAttack"
+  },
+  {
+   "slot": 1,
+   "id": "w45",
+   "timeBasis": "display",
+   "startTick": 531,
+   "actionId": "1001_10011011_BasicAttack"
+  },
+  {
+   "slot": 1,
+   "id": "w46",
+   "timeBasis": "display",
+   "startTick": 536,
+   "actionId": "1001_10011051_BasicAttack"
+  },
+  {
+   "slot": 1,
+   "id": "w47",
+   "timeBasis": "display",
+   "startTick": 544,
+   "actionId": "1001_10011061_SelfSkill"
+  },
+  {
+   "slot": 1,
+   "id": "w48",
+   "timeBasis": "display",
+   "startTick": 552,
+   "actionId": "1001_10011071_SelfSkill"
+  },
+  {
+   "slot": 0,
+   "id": "w49",
+   "timeBasis": "display",
+   "startTick": 554,
+   "actionId": "1013_10132101_ChainSkill"
+  },
+  {
+   "slot": 1,
+   "id": "w50",
+   "timeBasis": "display",
+   "startTick": 563,
+   "actionId": "1001_10014001_SelfSkill"
+  },
+  {
+   "slot": 1,
+   "id": "w51",
+   "timeBasis": "display",
+   "startTick": 587,
+   "actionId": "1001_10015001_Execution"
+  },
+  {
+   "slot": 2,
+   "id": "w52",
+   "timeBasis": "display",
+   "startTick": 612,
+   "actionId": "1502_15021011_BasicAttack"
+  },
+  {
+   "slot": 1,
+   "id": "w53",
+   "timeBasis": "display",
+   "startTick": 617,
+   "actionId": "1001_10011051_BasicAttack"
+  }
+ ]
+}

@@ -16,6 +16,7 @@ import {
   getEffectiveDurationTicks,
   getHudStateAtTick,
   getPendingAshleyFinisherTick,
+  isComboInputInTime,
   EXECUTION_OVERLAP, FOREGROUND_OVERLAP, REPEATED_ACTION_OVERLAP, SWITCH_REQUIRES_CHAIN,
   normalizeRotationSteps,
   prepareInsertionTick,
@@ -25,6 +26,7 @@ import type { InsertableActionItem } from './timeline'
 import { alignCoaxialSwitches, appendVisualStep, buildVisualTimeline, calculationTickFromVisual, FOREGROUND_SWITCH_COOLDOWN_TICKS,
   getComboActionDurationTicks, getEarliestVisualStart, getForegroundReleaseTicks, moveSelectedStepEarlier,
   switchInputReadyTick, toVisualRotationSteps, visualEndTickForBattleDuration, visualTickFromCalculation } from './timelineTiming'
+import { getContinuationOffsets, getContinuationReadyTicks } from './actionTimingProfiles'
 import type { ActionDef, CursorHudState, EnemyDef, FormulaConfig, RotationObjective, RotationSearchDuration, RotationSearchMode, RotationSearchPolicy, RotationStep, StrategySimulationResult, TeamMemberBuild, TeamStrategy, TimelineBuffSpan, TimelineResult } from './types'
 
 export const STUN_CYCLE_LIMIT_SEC = 180
@@ -250,7 +252,8 @@ export function canRecommendRotation(
 }
 
 function withinSearchLimit(rotation: StrategySimulationResult) {
-  return rotation.timeline.totalTicks <= (rotation.searchLimitTicks ?? Infinity)
+  return rotation.timeline.totalTicks <= (rotation.searchLimitTicks ?? Infinity) &&
+    (rotation.fixedBattleTicks === undefined || rotation.timeline.totalTicks === rotation.fixedBattleTicks)
 }
 
 /** Rank cooperation and output after checking whether the round can repeat. */
@@ -395,7 +398,7 @@ export function compareUltimateInsertions(
   const teamStats = computeTeamStats(team, enemy)
   const isEnergyWarning = (message: string) => message.includes('绝技能量不足')
   const replay = (trial: RotationStep[], allowEarlyStop = true) => replayRotation(team, trial, enemy, config,
-    visualEndTickForBattleDuration(trial, config, end), settings, undefined, {
+    0, settings, undefined, {
       teamStats, stopOnOpeningWarning: allowEarlyStop ? (message) => !isEnergyWarning(message) : undefined,
     })
 
@@ -461,8 +464,12 @@ export function compareCatalogInsertions(
   const support = team.flatMap(({ slot, characterId }) => getCharacterComboGuides(characterId ?? '')
     .filter(({ buffs }) => buffs?.length).map((guide) => ({ slot, guide })))
   const settings = rotation.rotationSettings
-  const simulate = (steps: RotationStep[], end?: number) =>
-    simulateTimeline(team, steps, enemy, config, end, false, { teamStats: stats })
+  // A gap filler may shorten the last card or add a time stop. Compare the
+  // same combat seconds on both sides, never the visual lengths of the cards.
+  const endFor = (steps: RotationStep[]) => rotation.fixedBattleTicks === undefined ? 0 :
+    visualEndTickForBattleDuration(steps, config, rotation.fixedBattleTicks)
+  const simulate = (steps: RotationStep[]) =>
+    simulateTimeline(team, steps, enemy, config, endFor(steps), false, { teamStats: stats })
   let best = rotation
   for (let pass = 0; pass < passes; pass++) {
     const baseline = best
@@ -488,13 +495,16 @@ export function compareCatalogInsertions(
         const tick = calculationTickFromVisual(startTick, intervals)
         if (tick >= end) continue
         const last = previous && baseline.timeline.events.find(({ stepId }) => stepId === previous.id)
-        const previousId = last?.slot === slot && tick - last.endTick <= 15 ? last.actionId : undefined
         const insertionState = tick === calculationTickFromVisual(next.startTick, intervals)
           ? beforeBoundary ??= simulate(steps.slice(0, index)) : baseline.timeline
         const available = getAllowedForegroundActionsFromTimeline(team, insertionState, enemy, config, slot, tick,
-          undefined, rotation.allowComboResumes ?? false)
-          .filter((item) => item.allowed && (rotation.allowComboResumes || !item.resumesCombo) &&
-            canStartCatalogAction(item.action, item.comboPredecessorId ?? previousId))
+          startTick, rotation.allowComboResumes ?? false)
+          .filter((item) => {
+            const previousId = last?.slot === slot && isComboInputInTime(item.action, last, tick, startTick, config)
+              ? last.actionId : undefined
+            return item.allowed && (rotation.allowComboResumes || !item.resumesCombo) &&
+              canStartCatalogAction(item.action, item.comboPredecessorId ?? previousId)
+          })
         const supportRoutes = support.filter((entry) => entry.slot === slot && (allowSupportDelay || startTick < beforeNext))
           .map(({ guide }) => guide.actions)
         const paths = available.filter(({ action }) => action.ultCost === 0 && action.skillType !== 'Execution' && action.id !== ALF_SLIDE)
@@ -538,16 +548,16 @@ export function compareCatalogInsertions(
     const buffs = trials.filter((trial) => trial.support).sort((a, b) => b.score - a.score).slice(0, 12)
     const maxHp = settings?.stopAtKill ? getFiniteEnemyHp(enemy) : undefined
     const shortlist = [...buffs, ...normal].flatMap((trial) => {
-      const endTick = visualEndTickForBattleDuration(trial.steps, config, end)
-      let sample = simulate(trial.steps, endTick)
+      let sample = simulate(trial.steps)
       if (maxHp !== undefined) sample = clipTimelineToEnemyKill(sample, maxHp)
-      return sample.warnings.length ? [] : [{ ...trial, endTick, sample }]
+      return sample.warnings.length || (rotation.fixedBattleTicks !== undefined && sample.totalTicks !== rotation.fixedBattleTicks)
+        ? [] : [{ ...trial, sample }]
     }).sort((a, b) => compareRotationResults({ timeline: a.sample }, { timeline: b.sample }))
     const strongestBuff = shortlist.find((entry) => entry.support)
     const finalists = new Set(shortlist.slice(0, 6))
     if (strongestBuff) finalists.add(strongestBuff)
     for (const trial of finalists) {
-      const timeline = settings ? replayRotation(team, trial.steps, enemy, config, trial.endTick, settings) : trial.sample
+      const timeline = settings ? replayRotation(team, trial.steps, enemy, config, endFor(trial.steps), settings) : trial.sample
       if (timeline.warnings.length || !preservesComboResumes(timeline, rotation) ||
           (baseline.stunCycleCompleted && timeline.stunCount > baseline.timeline.stunCount)) continue
       const recovery = baseline.stunCycleCompleted === undefined ? 0 : getFirstStunEndTick(timeline.snapshots)
@@ -589,12 +599,14 @@ function compareCycleEndings(
     const timeline = replayRotation(team, trial, enemy, config, 0, rotation.rotationSettings, undefined, { teamStats })
     if (!preservesComboResumes(timeline, rotation)) return
     // The editor permits some manually selected attack stages. A generated route still needs the catalog chain.
-    if (timeline.events.some(({ actionId, slot, startTick, resumedComboFrom }, index, events) => {
+    if (timeline.events.some(({ actionId, slot, startTick, visualStartTick, resumedComboFrom }, index, events) => {
       const action = ACTION_MAP.get(actionId)
+      if (!action) return true
       const previous = resumedComboFrom ? events.find(({ stepId }) => stepId === resumedComboFrom) : events[index - 1]
-      const previousId = previous?.slot === slot && (resumedComboFrom || startTick - previous.endTick <= 15)
+      const previousId = previous?.slot === slot &&
+        (resumedComboFrom || isComboInputInTime(action, previous, startTick, visualStartTick ?? startTick, config))
         ? previous.actionId : undefined
-      return !action || !canStartCatalogAction(action, previousId)
+      return !canStartCatalogAction(action, previousId)
     })) return
     const end = getFirstStunEndTick(timeline.snapshots)
     const candidate = {
@@ -680,6 +692,7 @@ function compareCycleEndings(
     const ordered = toVisualRotationSteps(ending.steps, config)
     const layout = buildVisualTimeline(ordered, config)
     const previous = ordered.at(-1)!
+    const prevEvent = ending.timeline.events.find(({ stepId }) => stepId === previous.id)
     const endTick = visualEndTickForBattleDuration(ordered, config, ending.timeline.totalTicks)
     let id = 'compact_tail'
     while (ordered.some((step) => step.id === id)) id += '_'
@@ -690,11 +703,13 @@ function compareCycleEndings(
       if (startTick >= endTick) continue
       const tick = calculationTickFromVisual(startTick, layout.intervals)
       const actions = getAllowedForegroundActionsFromTimeline(team, ending.timeline, enemy, config, slot, tick,
-        undefined, rotation.allowComboResumes ?? false)
+        startTick, rotation.allowComboResumes ?? false)
       for (const { action, allowed, durationTicks, comboPredecessorId, resumesCombo } of actions) {
+        const previousId = prevEvent?.slot === slot && isComboInputInTime(action, prevEvent, tick, startTick, config)
+          ? prevEvent.actionId : undefined
         if (!allowed || action.id === ALF_SLIDE || !canScheduleCatalogAction(action) || startTick + durationTicks > endTick ||
             (resumesCombo && !rotation.allowComboResumes) ||
-            !canStartCatalogAction(action, comboPredecessorId ?? (previous.slot === slot ? previous.actionId : undefined))) continue
+            !canStartCatalogAction(action, comboPredecessorId ?? previousId)) continue
         consider([...ordered, { id, slot, actionId: action.id, startTick, timeBasis: 'display' }])
       }
     }
@@ -844,7 +859,12 @@ function compareChargedSupportReplacements(
       return actions.length === 1 && buffs?.length && action.skillType === 'SelfSkill' &&
         (action.chargeTicks ?? 0) > 0 && canStartCatalogAction(action) ? [action] : []
     })
-    return actions.length ? [[slot, actions] as const] : []
+    // One guide can represent several release times of the same skill.
+    // Include the short and full holds, even when a guide uses only one.
+    const holds = (ACTIONS_BY_CHAR.get(characterId ?? '') ?? []).filter(a =>
+      a.skillType === 'SelfSkill' && (a.chargeTicks ?? 0) > 0 && canStartCatalogAction(a) &&
+      actions.some(guide => guide.skillId === a.skillId))
+    return holds.length ? [[slot, holds] as const] : []
   }))
   if (!alternatives.size) return rotation
   const base = toVisualRotationSteps(rotation.steps, config)
@@ -853,7 +873,7 @@ function compareChargedSupportReplacements(
   const seen = new Set<string>()
   let best = rotation
 
-  function evaluate(trial: RotationStep[], sourceSlot: number, entryBudget = 1) {
+  function evaluate(trial: RotationStep[], sourceSlot: number, varyingHold: boolean, entryBudget = 1) {
     const { steps } = alignCoaxialSwitches(trial, config, initialSlot)
     const signature = steps.map(({ slot, actionId, startTick }) => `${slot}:${actionId}:${startTick}`).join('|')
     if (seen.has(signature)) return
@@ -871,14 +891,15 @@ function compareChargedSupportReplacements(
         let id = 'support_chain'
         while (steps.some((step) => step.id === id)) id += '_'
         const entry = { ...blocked, id, actionId: chain.id, durationTicksOverride: undefined }
-        evaluate([...steps.slice(0, at), entry, ...steps.slice(at)], sourceSlot, entryBudget - 1)
+        evaluate([...steps.slice(0, at), entry, ...steps.slice(at)], sourceSlot, varyingHold, entryBudget - 1)
       }
       return
     }
     if (opening.dps <= best.timeline.dps || opening.totalTicks > (rotation.searchLimitTicks ?? Infinity) ||
         !preservesComboResumes(opening, rotation) || !opening.buffSpans.some((buff) =>
           buff.sourceSlot === sourceSlot && buff.targetSlot === 'team' && buff.startTick < opening.totalTicks &&
-          !hasBuffCoverage(rotation.timeline.buffSpans, buffEffectKey(buff), buff.startTick, Math.min(buff.endTick, opening.totalTicks)))) return
+          // A changed stack count can improve damage with unchanged time coverage.
+          (varyingHold || !hasBuffCoverage(rotation.timeline.buffSpans, buffEffectKey(buff), buff.startTick, Math.min(buff.endTick, opening.totalTicks))))) return
     const timeline = replayRotation(team, steps, enemy, config, 0, rotation.rotationSettings, undefined, { teamStats })
     const recovery = getFirstStunEndTick(timeline.snapshots)
     const candidate = { ...rotation, steps, timeline,
@@ -890,9 +911,10 @@ function compareChargedSupportReplacements(
 
   for (const [index, step] of base.entries()) {
     const original = ACTION_MAP.get(step.actionId)
-    if (original?.skillType !== 'SelfSkill' || original.chargeTicks || !canStartCatalogAction(original)) continue
+    if (original?.skillType !== 'SelfSkill' || !canStartCatalogAction(original)) continue
     for (const action of alternatives.get(step.slot) ?? []) {
-      if (base.some(({ slot, actionId }) => slot === step.slot && actionId === action.id)) continue
+      if (action.id === original.id || (original.chargeTicks && original.skillId !== action.skillId)) continue
+      if (!original.chargeTicks && base.some(({ slot, actionId }) => slot === step.slot && actionId === action.id)) continue
       const duration = getEffectiveDurationTicks(action, config)
       const next = base[index + 1]
       const release = next?.slot === step.slot ? duration : getForegroundReleaseTicks(action, duration)
@@ -900,7 +922,7 @@ function compareChargedSupportReplacements(
       const replacement = { ...step, actionId: action.id, durationTicksOverride: undefined }
       for (const shift of new Set([0, delay])) {
         const suffix = base.slice(index + 1).map((move) => ({ ...move, startTick: move.startTick + shift }))
-        evaluate([...base.slice(0, index), replacement, ...suffix], step.slot)
+        evaluate([...base.slice(0, index), replacement, ...suffix], step.slot, Boolean(original.chargeTicks))
       }
     }
   }
@@ -1040,6 +1062,22 @@ export function findRotationImprovements({
     strategy: { ...shortest.strategy, id: 'current_compact', name: '当前轴 · 紧凑收尾' },
   })
   candidates.sort(byTeamPlan)
+  // A newly generated cycle can outrank the input before the latter's local pass.
+  // Give the leading legal challenger the same pass, so reopening the result
+  // doesn't simply discover an insertion that was skipped on the first call.
+  if (requireRepeatable && canRecommendRotation(reference, true, team)) {
+    for (let iteration = 0; iteration < 3; iteration++) {
+      const winner = candidates.find(x => canRecommendRotation(x, true, team))
+      if (!winner || byTeamPlan(winner, reference) >= 0) break
+      const trimmed = compareCycleEndings(team, winner, enemy, formulaConfig).best
+      const top = compareUltimateInsertions(team, trimmed, enemy, formulaConfig).best
+      const extended = compareCatalogInsertions(team, top, enemy, formulaConfig, 6)
+      const improved = compareChargedSupportReplacements(team, extended, enemy, formulaConfig)
+      if (!canRecommendRotation(improved, true, team) || byTeamPlan(improved, winner) >= 0) break
+      candidates[candidates.indexOf(winner)] = improved
+      candidates.sort(byTeamPlan)
+    }
+  }
   return finish(current, reference)
 }
 
@@ -1327,7 +1365,7 @@ function searchTeamPass(
     const holdForWindow = timing?.alignFundedBurst ?? holdResourcesForStun
     const planningConfig = timing?.openingEnergy ?? config
     const coordinatesTeam = plan === 'team_burst'
-    const budgetsCycle = coordinatesTeam && members.length === 4 && repeatable
+    const budgetsCycle = coordinatesTeam && (members.length === 4 || timing?.carriedOpening !== undefined) && repeatable
     const beam = timing?.beamSearch
     const ultimateSlots = timing?.ultimateSlots
     const carried = timing?.carriedOpening
@@ -1485,6 +1523,16 @@ function searchTeamPass(
             }
           }
         }
+        const continuationStarts = new Set<number>()
+        if (comboLead && !comboLead.warnings.length) {
+          const pending = ACTION_MAP.get(comboLead.actionId)
+          for (const offset of getContinuationOffsets(pending, planningConfig, earliest - comboLead.startTick)) {
+            const start = comboLead.startTick + offset
+            if (start <= earliest || starts.has(start) || (switchReady !== undefined && start < switchReady)) continue
+            continuationStarts.add(start)
+            starts.add(start)
+          }
+        }
         const front = earliestHud.activeSlot
         const chargedDuringRelease = last && switches && earliest < last.endTick && earliestHud.slotReactor[front] < REACTOR_PIP_COST
           ? timeline.snapshots.find((state) => state.tick > earliest && state.tick <= last.endTick &&
@@ -1524,10 +1572,13 @@ function searchTeamPass(
             if (start === rideResumeTick && !resumesRide) continue
             if (linkedStarts.has(start) && start !== earliest && start !== switchReady &&
                 (!comboLead || !action.followUpWindows?.[comboLead.actionId])) continue
+            if (continuationStarts.has(start) && comboLead && start !== comboLead.startTick +
+                getContinuationReadyTicks(ACTION_MAP.get(comboLead.actionId), action, planningConfig)) continue
             const mayFinishWindowCast = holdForWindow && action.ultCost > 0 && Boolean(recoveryEnd) && hud.enemyStunned && start < horizon
             const actionHorizon = mayFinishWindowCast
               ? Math.min(limit, horizon + item.durationTicks) : horizon
-            const previousId = last?.slot === member.slot && start - last.endTick <= 15 ? last.actionId : undefined
+            const previousId = last?.slot === member.slot && isComboInputInTime(action, last, start,
+              visualTickFromCalculation(start, timeline.timeStopIntervals), planningConfig) ? last.actionId : undefined
             if (!item.allowed || !canStartCatalogAction(action, item.comboPredecessorId ?? previousId) || start + item.durationTicks > actionHorizon) continue
             const delayedEntry = resumesRide || start === switchReady || (start === entryStart && action.skillType === 'ChainSkill') ||
               (start === ultimateEntry && action.skillType === 'Ultimate')
@@ -2020,8 +2071,7 @@ function searchTeamPass(
         if (ultimates === (ultimateSlots?.size ?? members.length) && overlaps > 0) {
           nextCycleCheck = timeline.totalTicks + 10
           const projected = alignCoaxialSwitches(toVisualRotationSteps(steps, config), config, timing?.openingSlot).steps
-          const end = visualEndTickForBattleDuration(projected, config, timeline.totalTicks)
-          const checked = replayRotation(team, projected, enemy, config, end, { mode: 'repeatable' }, undefined, { teamStats })
+          const checked = replayRotation(team, projected, enemy, config, 0, { mode: 'repeatable' }, undefined, { teamStats })
           if (checked.rotationBalance?.sustainable && (withoutStunWindow || (checked.stunCount >= 1 && checked.stunCount <= maxStunCount))) break
         }
       }
@@ -2055,6 +2105,7 @@ function searchTeamPass(
       // Inserting a cast or shifting a switch can extend a projected axis.
       // Keep the fixed battle budget through all subsequent gear and timing trials.
       ...((standard || typeof duration === 'number') && { searchLimitTicks: limit }),
+      ...(typeof duration === 'number' && { fixedBattleTicks: limit }),
       stunCycleCompleted: untilRecovery ? completed : undefined,
     }
   }
@@ -2070,7 +2121,7 @@ function searchTeamPass(
     if (killHp !== undefined) {
       const included = new Set(projected.events.filter((event) => event.startTick <= limit).map(({ stepId }) => stepId))
       steps = steps.filter(({ id }) => included.has(id))
-      const uncut = simulate(steps, visualEndTickForBattleDuration(steps, config, limit))
+      const uncut = simulate(steps)
       const timeline = clipTimelineToEnemyKill(uncut, killHp)
       const participants = new Set(timeline.events.map(({ stepId }) => stepId))
       return { ...result, timeline, steps: steps.filter(({ id }) => participants.has(id)),
@@ -2084,20 +2135,17 @@ function searchTeamPass(
       : burstEnd || (resourceRound ? projected.totalTicks : limit), limit)
     const included = new Set(projected.events.filter((event) => event.endTick <= end).map(({ stepId }) => stepId))
     steps = steps.filter(({ id }) => included.has(id))
-    const endTick = visualEndTickForBattleDuration(steps, config, end)
     if (repeatable) {
       const rotationSettings = rotationSettingsForObjective('repeatable')
-      let timeline = replayRotation(team, steps, enemy, config, endTick, rotationSettings, undefined, { teamStats })
+      let timeline = replayRotation(team, steps, enemy, config, 0, rotationSettings, undefined, { teamStats })
       const nextRoundWarning = timeline.rotationBalance?.repeatability?.warnings[0]
       const closing = timeline.snapshots.at(-1)
       if (!timeline.warnings.length && closing && nextRoundWarning && nextRoundWarning.tick < FOREGROUND_SWITCH_COOLDOWN_TICKS &&
           nextRoundWarning.message.includes('切人冷却中')) {
         // The next round keeps the active character and any unfinished switch cooldown.
         const aligned = alignCoaxialSwitches(steps, config, closing.activeSlot)
-        const delay = Math.max(aligned.delay, (closing.switchReadyTick ?? 0) - timeline.totalTicks)
-        if (delay > 0 && timeline.totalTicks + delay <= limit) {
-          const alignedEnd = visualEndTickForBattleDuration(aligned.steps, config, timeline.totalTicks + delay)
-          const checked = replayRotation(team, aligned.steps, enemy, config, alignedEnd, rotationSettings, undefined, { teamStats })
+        if (aligned.delay > 0) {
+          const checked = replayRotation(team, aligned.steps, enemy, config, 0, rotationSettings, undefined, { teamStats })
           if (!checked.warnings.length && checked.totalTicks <= limit && checked.rotationBalance?.sustainable) {
             steps = aligned.steps
             timeline = checked
@@ -2109,7 +2157,7 @@ function searchTeamPass(
         strategy: { ...result.strategy, targetDurationSec: timeline.totalSeconds },
         stunCycleCompleted: untilRecovery ? recovery > 0 && recovery <= timeline.totalTicks : undefined }
     }
-    const timeline = simulate(steps, endTick)
+    const timeline = simulate(steps, visualEndTickForBattleDuration(steps, config, end))
     return {
       ...result, steps, timeline, strategy: { ...result.strategy, targetDurationSec: end / 10 },
       stunCycleCompleted: untilRecovery ? recoveryEnd > 0 && recoveryEnd <= limit : undefined,
@@ -2183,8 +2231,11 @@ function searchTeamPass(
         for (const key of missingBuffKeys) {
           const priorEnd = prefix.timeline.buffSpans.reduce((end, span) =>
             buffEffectKey(span) === key ? Math.max(end, span.endTick) : end, 0)
-          const buff = branch.timeline.buffSpans.find((span) =>
+          // Stacking buffs have short intermediate spans. The first layer
+          // often expires before the opener ends, while the final layer lasts.
+          const buff = branch.timeline.buffSpans.filter((span) =>
             span.sourceSlot === slot && buffEffectKey(span) === key && span.endTick > priorEnd)
+            .sort((a, b) => b.endTick - a.endTick || a.startTick - b.startTick)[0]
           if (!buff) continue
           const coverage = Math.min(horizon, buff.endTick) - Math.max(priorEnd, branch.timeline.totalTicks, buff.startTick)
           if (coverage > 0 && !openings.has(key)) openings.set(key, { branch, coverage })
@@ -2750,9 +2801,9 @@ function searchTeamPass(
         collectActionTrials(prefix, options)
       }))
     }
-    const combined = [...overlaps.values()].sort((a, b) => b.coverage - a.coverage).find(({ branch }) =>
-      !sharesPrefix(bestUnprojected, branch.steps))
-    if (combined) consider(simulatePolicy(policy, combined.branch, 'immediate',
+    const combined = [...overlaps.values()].sort((a, b) => b.coverage - a.coverage)
+      .filter(({ branch }) => !sharesPrefix(bestUnprojected, branch.steps))
+    for (const entry of combined.slice(0, duration === 'stun_cycle' ? 3 : 1)) consider(simulatePolicy(policy, entry.branch, 'immediate',
       (prefix, options) => collectActionTrials(prefix, options)))
     if (repeatable && comboPaths.size && hasReadyOpeningUltimate && !options?.conserveUltimate) {
       const repeatsStandaloneCharge = [...chargePaths].some(([slot, paths]) => {
@@ -2796,6 +2847,35 @@ function searchTeamPass(
         if (tried.has(option.slot) || tried.size === 2) continue
         tried.add(option.slot)
         consider(simulatePolicy(policy, openingBranch, 'align', undefined, 0, option.slot), 'align')
+      }
+    }
+    // A second-round restriction can concern a personal gauge, the active slot,
+    // or a conditional move. Planning only from the remaining ultimate charge
+    // misses these cases. Intersect opening actions with the closing HUD, then
+    // validate the full loop from the real initial state, never from the hint.
+    if (repeatable && members.length > 1 && best &&
+        ((members.length < 4 && (!best.timeline.rotationBalance?.sustainable ||
+          (untilRecovery && best.stunCycleCompleted === false))) ||
+          // Standard four-person runs already compare an extended carried route below.
+          (!standard && options?.fundedOpening && !canRecommendRotation(best, true, team)))) {
+      let carried = best.timeline.snapshots.at(-1)
+      // Resource-only teams need not fill a stun window. Compare shorter
+      // endings too, so a late spender cannot force every starting point over budget.
+      const horizons = resourceRound ? [1, .95, .8, .65, .5, .35] : [1, 1, 1]
+      for (const fraction of horizons) {
+        if (!carried) break
+        const draft = simulatePolicy(policy, openingBranch, 'team_burst', undefined, 0, undefined,
+          { carriedOpening: carried, maxTimelineTicks: Math.round(Math.min(limit, FUNDED_OPENING_LIMIT_TICKS) * fraction) })
+        if (!draft) break
+        const checked = projectResult(draft)
+        if (!hasForbiddenResume(checked.timeline) && canRecommendRotation(checked, true, team) &&
+            checked.stunCycleCompleted !== false) {
+          if (compareTeamPlans(checked, best, team) < 0) best = checked
+          break
+        }
+        const fixed = repairCycle(checked)
+        if (fixed && compareTeamPlans(fixed, best, team) < 0) best = fixed
+        carried = checked.timeline.snapshots.at(-1)
       }
     }
     if (repeatable && members.length > 1 && members.length < 4 && !best?.timeline.rotationBalance?.sustainable) {

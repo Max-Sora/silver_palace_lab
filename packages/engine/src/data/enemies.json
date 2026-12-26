@@ -4,14 +4,14 @@
     "parryReactorGain": 10,
     "name": "假想实验 · 满层标准目标（默认）",
     "category": "假想实验",
-    "level": 75,
-    "maxHp": 372402,
+    "level": 110,
+    "maxHp": 2929877,
     "baseDef": 200,
-    "def": 950,
+    "def": 1300,
     "maxStun": 8000,
     "stunDurationSec": 11.0,
     "stunRecoverDelaySec": 20.0,
-    "resonanceThreshold": 1500,
+    "resonanceThreshold": 2000,
     "abnormalRes": 0.5,
     "critRes": 0.0,
     "resistances": {
@@ -25,7 +25,40 @@
     },
     "envTeamAtkPct": 0.2,
     "initialFullUlt": true,
-    "note": "假想实验模拟预设。Lv.75、950 防御、常驻全队攻击力 +20%，开局全队绝技能量全满。"
+    "note": "假想实验模拟预设，基础面板采用小型金库。常驻全队攻击力 +20%，开局全队绝技能量全满。"
+  },
+  {
+    "id": "brainstorm_6_upper",
+    "name": "头脑风暴 6 上半 · 管家·无编号 ×2",
+    "category": "假想实验",
+    "targetCount": 2,
+    "level": 100,
+    "maxHp": 360000,
+    "baseDef": 200,
+    "def": 1200,
+    "maxStun": 2200,
+    "parryReactorGain": 10,
+    "stunDurationSec": 11,
+    "stunRecoverDelaySec": 20,
+    "executionStunReductionSec": 4,
+    "executionKillReductionSec": 4,
+    "unstunnedDamageReduction": 0,
+    "resonanceThreshold": 1000,
+    "abnormalRes": 1,
+    "critRes": 0,
+    "resistances": {
+      "燃烧": 0.1,
+      "凝结": 0.1,
+      "电激": 0.1,
+      "重力": 0.1,
+      "辐射": 0.1,
+      "纯化": 0.1,
+      "腐化": 0.1
+    },
+    "envTeamAtkPct": 0,
+    "envChainDamageBuff": { "amount": 1.0, "durationSec": 20 },
+    "initialFullUlt": true,
+    "note": "双目标合计伤害与 DPS。两敌全程贴近，同步受击，极温互溅，暗星、衰变和净化按吞噬另一整槽计算。处决和回能只触发一次。开局满绝技，奇袭后自身伤害 +100%，持续 20 秒。生命、防御、晕眩、谐振阈值和谐振抗性为录像估值。"
   },
   {
     "id": "standard_boss_80",
@@ -160,7 +193,7 @@
     "maxStun": 8000,
     "stunDurationSec": 11.0,
     "stunRecoverDelaySec": 20.0,
-    "resonanceThreshold": 1000,
+    "resonanceThreshold": 2000,
     "abnormalRes": 0.5,
     "critRes": 0.0,
     "resistances": {
@@ -178,7 +211,7 @@
     "unstunnedDamageReduction": 0.0,
     "executionStunReductionSec": 12.0,
     "executionKillReductionSec": 12.0,
-    "note": "限时假想实验「奇袭与暴击」第 7 层上半。开局绝技全满，释放奇袭技后自身伤害 +100%，持续 20 秒。生命和防御为导论参考值，破韧槽及未确认的抗性参数沿用模拟估值。"
+    "note": "限时假想实验「奇袭与暴击」第 7 层上半。开局绝技全满，释放奇袭技后自身伤害 +100%，持续 20 秒。根据法索的辐射积累录像估算，各系谐振统一按等效阈值 2000 模拟。生命和防御为导论参考值，破韧槽及未确认的抗性参数沿用模拟估值。"
   },
   {
     "id": "dummy_zero_def",

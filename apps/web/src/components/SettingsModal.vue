@@ -94,7 +94,7 @@ function setCatalystPower(event: Event) {
       <div class="setting-block">
         <strong>战斗设置</strong>
         <p class="muted" style="margin: 6px 0 0; font-size: 12px">
-          绝技按自身准备效率充能，后台各得原始命中充能的 50%。常规玩法中，每名角色的反应釜独立累计，奇袭消耗该角色的 100 点。谐振暴击按谐振暴击率与谐振暴击倍率计算。
+          绝技按自身准备效率充能，后台各得原始命中充能的 50%。常规玩法中，反应釜按角色独立积累。满釜切人时，奇袭消耗切出角色的 100 点。切回仍在施放动作的队友时保留反应釜，原动作继续，切人冷却照常生效。谐振暴击按谐振暴击率与谐振暴击倍率计算。
         </p>
 
         <div class="setting-row">
